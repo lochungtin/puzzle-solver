@@ -47,6 +47,10 @@ def borders(kind):
     return flat, fits, np.searchsorted(flat[fits], np.arange(17))
 
 
+def unwatched(what, details):
+    """What the solver tells its steps to if nobody wants to follow them. See assemble.solve."""
+
+
 class Cluster:
     def __init__(self):
         self.cells = {}  # (row, col) -> piece
@@ -55,8 +59,9 @@ class Cluster:
 
 
 class Board:
-    def __init__(self, graph: MatchGraph, rows, cols, missing=0):
+    def __init__(self, graph: MatchGraph, rows, cols, missing=0, watch=unwatched):
         self.graph = graph
+        self.watch = watch
         self.rows, self.cols, self.missing = rows, cols, missing
         self.count = len(graph.edges.kind) // 4
         self.kind = graph.kind
@@ -216,11 +221,14 @@ class Board:
         if not accept(costs):
             return False
         self._add(self.group[pa], moves)
+        self.watch("join", (a, b, moves))
         return True
 
     def dissolve(self, cluster):
         """Break a cluster back into single pieces."""
-        for p in list(cluster.cells.values()):
+        pieces = list(cluster.cells.values())
+        self.watch("split", pieces)
+        for p in pieces:
             single = Cluster()
             self._add(single, [(p, 0, 0, 0)])
 

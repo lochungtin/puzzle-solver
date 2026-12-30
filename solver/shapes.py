@@ -88,6 +88,15 @@ def read_shapes(batches, settings: Settings, engine, gallery=None) -> Shapes:
 NO_OUTLINE, CUT_OFF, SEVERAL, TOO_FEW_CORNERS, NOT_A_PIECE = -1, -2, -3, -4, -10
 
 
+class Unreadable(ValueError):
+    """Some photos do not show a piece properly. `problems` is {name: what is wrong}."""
+
+    def __init__(self, problems):
+        lines = [f"{name}: {reason}" for name, reason in problems.items()]
+        super().__init__("could not read some pieces:\n  " + "\n  ".join(lines))
+        self.problems = problems
+
+
 def complain(names, states):
     """Raise an error that names every piece with a state below 0."""
     reasons = {
@@ -96,10 +105,10 @@ def complain(names, states):
         SEVERAL: "more than one large outline",
         NOT_A_PIECE: "no four corners form a piece shape",
     }
-    problems = [
-        f"{name}: {reasons.get(state) or f'only {TOO_FEW_CORNERS - state} corner candidates'}"
+    problems = {
+        name: reasons.get(state) or f"only {TOO_FEW_CORNERS - state} corner candidates"
         for name, state in zip(names, states)
         if state < 0
-    ]
+    }
     if problems:
-        raise ValueError("could not read some pieces:\n  " + "\n  ".join(problems))
+        raise Unreadable(problems)

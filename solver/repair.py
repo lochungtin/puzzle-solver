@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
+from .board import unwatched
 from .cpu.cores import on_every_core
 from .cpu.matching import KIND, RANK, closest_point, edge_table, fit_data, place
 from .match import MatchGraph
@@ -652,11 +653,13 @@ class Workshop:
         return Attempt(frozenset(banned), spots, round(score, 6), clashes, suspects)
 
 
-def repair(graph: MatchGraph, rows, cols):
+def repair(graph: MatchGraph, rows, cols, watch=unwatched):
     """Ban the joints that best explain what went wrong. Returns (best attempt, attempts made)."""
+    watch("repair", 0)
     shop, settings = Workshop(graph, rows, cols), graph.settings
     several = settings.repair_tries
     (best,) = shop.attempts([()])
+    watch("layout", best.spots)
     if best.placed == shop.count:
         return best, shop.made
 
@@ -670,6 +673,7 @@ def repair(graph: MatchGraph, rows, cols):
         if fewest.clashes >= grown.clashes:
             break
         grown = fewest
+        watch("repair", shop.made)
 
     # Then fill the gaps. While pieces are left over, change the bans of the most promising
     # attempts: lift one, in case it caught a true joint, or doubt one more joint.
@@ -681,6 +685,8 @@ def repair(graph: MatchGraph, rows, cols):
         idle += 1
         if waiting and waiting[0].score > best.score:
             best, idle = waiting[0], 0
+            watch("layout", best.spots)
+        watch("repair", shop.made)
         if best.placed == shop.count or not waiting or idle > settings.repair_patience:
             return best, shop.made
         changes = []

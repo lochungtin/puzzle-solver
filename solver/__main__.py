@@ -15,7 +15,7 @@ from .device import NoGPU, brief, start
 from .load import read_batches
 from .match import MatchGraph
 from .png import write_png
-from .render import piece_sheet, solution_picture
+from .render import listing, piece_sheet, solution_picture
 from .settings import Settings
 from .shapes import KIND_NAMES, read_shapes
 
@@ -91,10 +91,7 @@ def run(args, settings, engine, device, clock):
     clock.lap("assembly")
 
     with open(out / "solution.csv", "w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
-        writer.writerow(["piece", "row", "col", "quarter_turns_cw", "degrees_cw"])
-        for p, (r, c, t) in sorted(solution.spots.items(), key=lambda kv: kv[1]):
-            writer.writerow([shapes.names[p], r, c, t, round((90 * t - float(shapes.tilt[p])) % 360, 2)])
+        csv.writer(file).writerows(listing(solution, shapes))
     write_png(out / "solution.png", solution_picture(solution, shapes, gallery, 2 * graph.typical))
     clock.lap("picture")
 

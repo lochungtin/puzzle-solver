@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .board import STEP, Board, spin
+from .board import STEP, Board, spin, unwatched
 from .match import MatchGraph
 from .shapes import FLAT
 
@@ -186,16 +186,19 @@ class Attempt:
         return {p: self.board.spot[p] for p in self.base.cells.values()}
 
 
-def attempt(graph, dims, most=None):
+def attempt(graph, dims, most=None, watch=unwatched):
     """Grow and fill once.
 
     With more than `most` pieces left over after growing, filling is not tried.
     """
-    board = Board(graph, *dims)
+    board = Board(graph, *dims, watch)
+    watch("grow", None)
     grow(board)
     base = board.largest()
     grown = len(base.cells)
     if most is None or board.count - grown <= most:
+        if grown < board.count:
+            watch("fill", board.count - grown)
         filler = Filler(board)
         filler.run()
         base = filler.base
@@ -268,7 +271,21 @@ def joints_of(graph, spots):
     return found
 
 
-def solve(graph: MatchGraph, size=None) -> Solution:
+def solve(graph: MatchGraph, size=None, watch=unwatched) -> Solution:
+    """Every step is told to watch(what, details), for those who want to show it:
+
+    grid    (rows, cols, missing pieces)
+    grow    None: joining the surest pairs begins
+    fill    how many pieces are still to be placed when filling gaps begins
+    join    (a, b, moves): the piece of edge b, with all pieces joined to it, moved over to
+            that of edge a. Moves are (piece, row, col, turn) on the grid of a's cluster
+    split   the pieces of a cluster that was broken up
+    beam    how many partial grids the beam search that now begins will keep
+    order   {piece: spot} in the order in which the beam search placed them, if that is
+            the best grid so far
+    repair  how many attempts have been made
+    layout  {piece: spot} of an attempt that is better than all others before it
+    """
     kind = graph.edges.kind
     count = len(kind) // 4
     if size:
@@ -279,8 +296,9 @@ def solve(graph: MatchGraph, size=None) -> Solution:
     else:
         rows, cols, missing = grid_size(count, int((kind == FLAT).sum()))
     dims = (rows, cols, missing)
+    watch("grid", dims)
 
-    first = attempt(graph, dims, graph.settings.small_leftover)
+    first = attempt(graph, dims, graph.settings.small_leftover, watch)
     log = {
         "mutual_matches": len(graph.mutual_best()[0]),
         "largest_cluster_after_growing": first.grown,
@@ -297,6 +315,7 @@ def solve(graph: MatchGraph, size=None) -> Solution:
     for width in getattr(graph.settings, f"{graph.engine.NAME}_beam_widths"):
         if len(spots) == count:
             break
+        watch("beam", width)
         try:
             found = beam(graph, cols, rows, missing, width)
         except graph.engine.OutOfMemory:
@@ -304,10 +323,11 @@ def solve(graph: MatchGraph, size=None) -> Solution:
         log["placed_by_beam"], log["beam_width"] = len(found), width
         if len(found) > len(spots):
             spots, method = found, "beam"
+            watch("order", found)
     if len(spots) < count:
         from .repair import repair  # takes a while to load, and few puzzles need it
 
-        best, log["repair_rounds"] = repair(graph, rows, cols)
+        best, log["repair_rounds"] = repair(graph, rows, cols, watch)
         log["banned_joints"], log["placed_after_repair"] = len(best.banned), best.placed
         if best.placed > len(spots):
             spots, method = best.spots, "repair" if best.banned else "grow + fill"
