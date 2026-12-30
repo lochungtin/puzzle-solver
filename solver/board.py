@@ -6,8 +6,8 @@ t quarter turns clockwise, so its side s faces direction (s + t) % 4.
 
 from collections import Counter, deque
 
-from .edges import FLAT
 from .match import MatchGraph
+from .shapes import FLAT
 
 STEP = ((-1, 0), (0, 1), (1, 0), (0, -1))
 

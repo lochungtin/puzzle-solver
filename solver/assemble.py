@@ -2,24 +2,26 @@
 
 1. grow:   join mutual best matches, starting with those that close 2x2 squares
            (Kruskal's spanning tree with geometric checks)
-2. fill:   place what is left into the gaps, judged against all neighbours at once
-3. beam:   if pieces are left over, refill the grid row by row, keeping the best
-           partial grids at each step (dynamic programming)
+2. fill:   if only a few pieces are left, place them into the gaps, judged against
+           all neighbours at once
+3. beam:   otherwise, or if that falls short, refill the grid row by row on the GPU,
+           keeping the best partial grids at each step (dynamic programming)
 4. repair: if that also falls short, trace clashes back to the joint that best
            explains them, ban it and redo 1 and 2
 """
 
 from dataclasses import dataclass, field
 
+import cupy as cp
 import numpy as np
 
 from .board import STEP, Board, spin
-from .edges import FLAT, STUD, grid_size
+from .gpu import groups
 from .match import MatchGraph
+from .shapes import FLAT, STUD
 
 SMALL_LEFTOVER = 40  # with this few pieces left, try them all in every gap
 SUSPECTS = 8  # joints compared before each ban
-BATCH = 400  # placements the beam scores at a time
 
 
 @dataclass
@@ -212,11 +214,16 @@ def ranked(graph, tally):
     return sorted(tally, key=lambda j: (-tally[j], graph.confidence(*j), j))
 
 
-def attempt(graph, dims):
-    """Grow and fill once, with whatever joints are currently banned."""
+def attempt(graph, dims, most=None):
+    """Grow and fill once, with whatever joints are currently banned.
+
+    With more than `most` pieces left over after growing, filling is not tried.
+    """
     board = Board(graph, *dims)
     grow(board)
     grown = len(board.largest().cells)
+    if most is not None and board.count - grown > most:
+        return Attempt(board, board.largest(), grown, [])
     filler = Filler(board)
     filler.run()
     suspects = []
@@ -294,116 +301,125 @@ def repair(graph, first: Attempt, dims):
 
 # ------------------------------------------------------------------------ beam
 
+# Layout of the argument shared by the kernels in beam.cu
+_POINTERS = (
+    "table kind rank offset first stop near border fits fit_start "
+    "cost0 key0 holes0 right0 below0 used0 cost1 key1 holes1 right1 below1 used1 "
+    "found_cost found_key found_state found_up found_slot table_key table_best "
+    "found_count state_count lowest highest cut histogram trail_parent trail_up"
+).split()
+_NUMBERS = "width cols words keep limit table_mask missing".split()
+_SHARED = np.dtype([(n, np.uint64) for n in _POINTERS] + [(n, np.int32) for n in _NUMBERS] + [("poor", np.float32)])
+BUCKETS = 4096  # as in beam.cu
+WAY_UP, WAY_RIGHT, WAY_DOWN, WAY_LEFT = 1, 2, 4, 8
 
-def beam(graph: MatchGraph, rows, cols, missing=0, thorough=True):
-    """Fill row by row, keeping the cheapest partial grids.
+
+def beam(graph: MatchGraph, rows, cols, missing, width):
+    """Fill row by row on the GPU, keeping the `width` cheapest partial grids.
 
     Two partial grids that used the same pieces and show the same open edges have
-    the same future, so only the cheaper one is kept (dynamic programming).
-
-    The quick version only uses joints that matching already scored. The thorough one
-    scores others as needed, for the rare true joint that was not a candidate.
+    the same future, so only the cheaper one is kept (dynamic programming). Shorter
+    rows leave fewer open edges to keep track of, so give the longer side as `rows`.
     Returns {piece: (row, col, turn)} for the furthest grid reached.
     """
-    kind = graph.kind
-    count = len(kind) // 4
-    width = graph.settings.beam_width
+    run = graph.run
+    flat = np.array(graph.kind).reshape(-1, 4) == FLAT
+    words = groups(len(flat), 32)
+    # border[e] has a bit for each direction that is flat when edge e faces up
+    border = sum(np.roll(flat, -d, axis=1) * way for d, way in enumerate((WAY_UP, WAY_RIGHT, WAY_DOWN, WAY_LEFT)))
+    border = border.ravel().astype(np.int32)
+    fits = np.argsort(border, kind="stable").astype(np.int32)
+    fit_start = np.searchsorted(border[fits], np.arange(17)).astype(np.int32)
 
-    by_border = {}  # which directions are flat -> [(piece, turn)]
-    for p in range(count):
-        for t in range(4):
-            flats = tuple(kind[4 * p + (d - t) % 4] == FLAT for d in range(4))
-            by_border.setdefault(flats, []).append((p, t))
-    lookup = {flats: set(v) for flats, v in by_border.items()}
+    keep, steps = graph.settings.keep, rows * cols
+    limit = width * (2 * keep + 1)
+    slots = 1 << int(np.ceil(np.log2(2 * limit)))
+    i32, u32, u64, f32 = np.int32, np.uint32, np.uint64, np.float32
+    arrays = {
+        "table": graph.table,
+        "kind": cp.asarray(graph.kind, i32),
+        "rank": cp.asarray(graph.rank, i32),
+        "offset": cp.asarray(graph.offset, i32),
+        "first": cp.asarray(graph.first, i32),
+        "stop": cp.asarray(graph.stop, i32),
+        "near": cp.asarray(graph.near, i32),
+        "border": cp.asarray(border),
+        "fits": cp.asarray(fits),
+        "fit_start": cp.asarray(fit_start),
+        "found_cost": cp.empty(limit, f32),
+        "found_key": cp.empty(limit, u64),
+        "found_state": cp.empty(limit, i32),
+        "found_up": cp.empty(limit, i32),
+        "found_slot": cp.empty(limit, i32),
+        "table_key": cp.zeros(slots, u64),
+        "table_best": cp.full(slots, 2**64 - 1, u64),
+        "found_count": cp.zeros(steps, u32),
+        "state_count": cp.zeros(steps + 1, u32),
+        "lowest": cp.full(steps, 2**32 - 1, u32),
+        "highest": cp.zeros(steps, u32),
+        "cut": cp.zeros(steps, u32),
+        "histogram": cp.zeros(BUCKETS, u32),
+        "trail_parent": cp.empty((steps, width), i32),
+        "trail_up": cp.empty((steps, width), i32),
+    }
+    for half in "01":
+        arrays |= {
+            "cost" + half: cp.zeros(width, f32),
+            "key" + half: cp.zeros(width, u64),
+            "holes" + half: cp.zeros(width, i32),
+            "right" + half: cp.full(width, -1, i32),
+            "below" + half: cp.full((width, cols), -1, i32),
+            "used" + half: cp.zeros((width, words), u32),
+        }
+    arrays["state_count"][0] = 1  # one empty grid to start from
+    shared = np.zeros((), _SHARED)
+    for name in _POINTERS:
+        shared[name] = arrays[name].data.ptr
+    for name, value in zip(_NUMBERS, (width, cols, words, keep, limit, slots - 1, missing)):
+        shared[name] = value
+    shared["poor"] = graph.poor
+    shared = shared[()]
 
-    # state: cost, used pieces, open edge under each column, edge to the right, trail
-    states = [(0.0, 0, (None,) * cols, None, 0, None)]
-    furthest = states[0]
-    for r in range(rows):
-        for c in range(cols):
-            border = (r == 0, c == cols - 1, r == rows - 1, c == 0)
-            fits, allowed = by_border.get(border, []), lookup.get(border, set())
-            merged = {}
-            waiting = []  # placements that need a joint nobody has scored yet
-
-            def keep(state, total, p, t):
-                _, used, below, _, holes, trail = state
-                if p is None:
-                    down = over = None
-                    holes += 1
-                else:
-                    used |= 1 << p
-                    down, over = 4 * p + (2 - t) % 4, 4 * p + (1 - t) % 4
-                    trail = ((p, r, c, t), trail)
-                below = below[:c] + (down,) + below[c + 1 :]
-                key = (used, below, over)
-                if key not in merged or total < merged[key][0]:
-                    merged[key] = (total, used, below, over, holes, trail)
-
-            for state in states:
-                cost, used, below, right, holes, _ = state
-                up = below[c]
-                left = right if c else None
-                if up is None and left is None:
-                    tries = fits
-                else:
-                    tries = set()
-                    if up is not None:
-                        tries.update((o // 4, -o % 4) for _, o in graph.options(up))
-                    if left is not None:
-                        tries.update((o // 4, (3 - o) % 4) for _, o in graph.options(left))
-                    tries &= allowed
-                for p, t in tries:
-                    if used >> p & 1:
-                        continue
-                    pairs = []
-                    if up is not None:
-                        pairs.append((up, 4 * p + -t % 4))
-                    if left is not None:
-                        pairs.append((left, 4 * p + (3 - t) % 4))
-                    costs = [graph.known(*pair) for pair in pairs]
-                    least = sum(x for x in costs if x is not None)
-                    if least > 2 * graph.poor:
-                        continue
-                    if None in costs:
-                        if thorough:
-                            waiting.append((cost + least, state, p, t, pairs))
-                    else:
-                        keep(state, cost + least, p, t)
-                if holes < missing:
-                    keep(state, cost + graph.poor, None, None)
-
-            # Score the most promising first. Once enough partial grids are kept, a
-            # placement already dearer than all of them cannot matter.
-            waiting.sort(key=lambda w: w[0])
-            for start in range(0, len(waiting), BATCH):
-                batch = waiting[start : start + BATCH]
-                if len(merged) >= width:
-                    cutoff = sorted(entry[0] for entry in merged.values())[width - 1]
-                    batch = [w for w in batch if w[0] < cutoff]
-                    if not batch:
-                        break
-                graph.score_all(pair for w in batch for pair in w[4])
-                for _, state, p, t, pairs in batch:
-                    add = sum(graph.joint(*pair) for pair in pairs)
-                    if add <= 2 * graph.poor:
-                        keep(state, state[0] + add, p, t)
-            if not merged:
-                return _unwind(furthest[-1])
-            states = sorted(merged.values(), key=lambda s: s[0])[:width]
-            furthest = states[0]
-    return _unwind(furthest[-1])
-
-
-def _unwind(trail):
-    spots = {}
-    while trail:
-        (p, r, c, t), trail = trail
-        spots[p] = (r, c, t)
-    return spots
+    for step in range(steps):
+        r, c = divmod(step, cols)
+        way = WAY_UP * (r == 0) + WAY_RIGHT * (c == cols - 1) + WAY_DOWN * (r == rows - 1) + WAY_LEFT * (c == 0)
+        run.beam_extend(groups(limit, 256), 256, shared, step, r, c, way)
+        # only an empty grid, or one with holes, can have a cell with no neighbours
+        if step == 0 or (missing and (r == 0 or c == 0)) or missing > 1:
+            choices = groups(fit_start[way + 1] - fit_start[way], 256)
+            run.beam_begin((width if step else 1) * choices, 256, shared, step, r, c, way)
+        run.beam_compare(groups(limit, 256), 256, shared, step)
+        run.beam_cut(1, 256, shared, step)
+        run.beam_keep(groups(limit, 256), 256, shared, step, c)
+    path = cp.zeros(steps + 1, i32)
+    run.beam_unwind(1, 32, shared, steps, path)
+    filled, *ups = path.get().tolist()
+    return {up // 4: (*divmod(k, cols), -up % 4) for k, up in enumerate(ups[:filled]) if up >= 0}
 
 
 # ----------------------------------------------------------------------- solve
+
+
+def grid_size(n_pieces, n_flat):
+    """(rows, cols, missing pieces) with rows <= cols, from the counts alone.
+
+    A complete grid has 2 * (rows + cols) flat edges. If the counts do not fit one,
+    the grid needing the fewest missing pieces is used.
+    """
+    best = None
+    for rows in range(1, n_pieces + 1):
+        if rows * rows > 4 * n_pieces + 4:
+            break
+        for cols in range(max(rows, -(-n_pieces // rows)), n_flat // 2 + 3):
+            missing = rows * cols - n_pieces
+            if best and missing >= best[2]:
+                break
+            absent = 2 * (rows + cols) - n_flat
+            if 0 <= absent <= 2 * missing:
+                best = (rows, cols, missing)
+    if best is None:
+        raise ValueError(f"{n_pieces} pieces with {n_flat} flat edges fit no rectangle")
+    return best
 
 
 def upright(cells, rows, cols):
@@ -445,7 +461,7 @@ def solve(graph: MatchGraph, size=None) -> Solution:
     dims = (rows, cols, missing)
 
     graph.blocked = set()
-    first = attempt(graph, dims)
+    first = attempt(graph, dims, SMALL_LEFTOVER)
     log = {
         "mutual_matches": len(graph.mutual_best()),
         "largest_cluster_after_growing": first.grown,
@@ -454,21 +470,27 @@ def solve(graph: MatchGraph, size=None) -> Solution:
         "repair_rounds": 0,
         "banned_joints": 0,
     }
-    method = "grow" if first.grown == count else "grow + fill"
+    method = "grow" if first.placed == first.grown else "grow + fill"
     spots = first.spots
-    if not first.complete:
-        found = beam(graph, *dims, thorough=False)
-        if len(found) < count:
-            found = max(found, beam(graph, *dims), key=len)
-        log["placed_by_beam"] = len(found)
+    if len(spots) < count:
+        # Matching leaves out the odd true joint. Without it, a wrong grid can look complete.
+        graph.score_everything()
+    for width in graph.settings.beam_widths:
+        if len(spots) == count:
+            break
+        try:
+            found = beam(graph, cols, rows, missing, width)
+        except cp.cuda.memory.OutOfMemoryError:
+            break  # only a wide beam on a puzzle of many thousands of pieces
+        log["placed_by_beam"], log["beam_width"] = len(found), width
         if len(found) > len(spots):
             spots, method = found, "beam"
     if len(spots) < count:
-        best, log["repair_rounds"] = repair(graph, first, dims)
+        best, log["repair_rounds"] = repair(graph, attempt(graph, dims), dims)
         log["banned_joints"] = len(graph.blocked)
         log["placed_after_repair"] = best.placed
         if best.placed > len(spots):
-            spots, method = best.spots, "repair"
+            spots, method = best.spots, "repair" if graph.blocked else "grow + fill"
 
     spots = upright(spots, rows, cols)
     unplaced = [p for p in range(count) if p not in spots]

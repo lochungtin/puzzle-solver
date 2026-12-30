@@ -24,7 +24,7 @@ class Settings:
     icp_rounds: int = 4
     icp_window: int = 20
     dtw_band: int = 3  # wider bands gain nothing: true partners barely need warping
-    keep: int = 32  # candidates kept per edge in the match graph
+    keep: int = 32  # candidates kept per edge in the match graph, 256 at most
     full_search_limit: int = 250_000  # above this many pairs, filter with DTW first
 
     # assembly
@@ -32,4 +32,4 @@ class Settings:
     min_confidence: float = 1.1  # a joint backed by one edge only needs at least this
     poor_factor: float = 3.0  # a joint this many times the typical cost is refused
     repair_tries: int = 20
-    beam_width: int = 200
+    beam_widths: tuple = (4_000, 64_000)  # partial grids kept; the next is tried if one falls short
