@@ -1,0 +1,22 @@
+[project]
+name = "puzzle-solver"
+version = "0.1.0"
+description = "Solves an all-white jigsaw from photos, using only the shape of the pieces"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numba",
+    "numpy",
+    "opencv-python-headless",
+    "scikit-image",
+    "scipy",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
