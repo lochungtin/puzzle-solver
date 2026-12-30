@@ -4,7 +4,7 @@ Solve a 108-piece, all-white jigsaw from photos, using only the shape of the pie
 
 **Status:** built and working. It runs on an NVIDIA graphics card if there is a usable one, and otherwise on the CPU. Both place all 108 pieces correctly, with every rotation recovered: in 1.6 seconds on the graphics card, and in 2.2 seconds on the CPU. See [Results](#7-results) and [Speed](#8-speed).
 
-This branch, `combined`, merges the branches `gpu` and `cpu-parallel`. The first CPU version, which took 4.2 seconds, is still on `main`.
+This version merges the branches `gpu` and `cpu-parallel`. The first CPU version, which took 4.2 seconds, is commit `0fe1253`.
 
 ```
 uv run python -m solver     # solve src/, write the answer to out/
@@ -325,7 +325,7 @@ The graphics card and the CPU solved the same puzzles in every check below.
 | 0.86 px (no added noise) | solved |
 | 1.1 px | 3 of 3 |
 | 1.5 px | 3 of 3 |
-| 1.8 px | 3 of 3 (the version on `main`: 2 of 3, see 6c) |
+| 1.8 px | 3 of 3 (the first version: 2 of 3, see 6c) |
 | 2.1 px | 2 of 3 (the other got 183 of 195 joints) |
 | 2.4 px | 0 of 3 |
 
@@ -344,9 +344,9 @@ Gap filling, the beam search and repair are each tested alone, with the other st
 
 ## 8. Speed
 
-Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads) and RTX 4060. All versions got the same photos, one run at a time, with nothing else running. Times run from starting the command to its end, so they include starting Python, reading the photos and writing all the output files. They are medians of 2 to 5 runs, and of 1 to 5 for `main`.
+Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads) and RTX 4060. All versions got the same photos, one run at a time, with nothing else running. Times run from starting the command to its end, so they include starting Python, reading the photos and writing all the output files. They are medians of 2 to 5 runs, and of 1 to 5 for the first version.
 
-| Puzzle | `main` | CPU | Graphics card |
+| Puzzle | First version | CPU | Graphics card |
 |---|---|---|---|
 | **This puzzle, 108 pieces** | 4.2 s | 2.2 s (1.9×) | **1.6 s (2.7×)** |
 | Made-up, 500 pieces | 13.8 s | 3.8 s (3.6×) | **2.2 s (6.2×)** |
@@ -355,13 +355,13 @@ Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads) and RTX 4060. All 
 | 500 pieces, needs the beam search | 168 s, only 398 placed | 6.8 s | **2.3 s** |
 | 2,000 pieces, needs the beam search | stopped after 300 s | 24.9 s | **6.4 s** |
 
-Every piece was placed correctly in all of these runs, except in the last two rows for `main`. Those two rows are mostly not about speed. `main` runs the beam search along the long side of the grid, which was a poor choice, because it leaves more open edges to keep track of.
+Every piece was placed correctly in all of these runs, except in the last two rows for the first version. Those two rows are mostly not about speed. The first version runs the beam search along the long side of the grid, which was a poor choice, because it leaves more open edges to keep track of.
 
 ### Where the time goes
 
 For the 2,000-piece puzzle that needs no beam search:
 
-| Step | `main` | CPU | Graphics card |
+| Step | First version | CPU | Graphics card |
 |---|---|---|---|
 | Photos to edges, with reading the files | 23.2 s | 5.6 s | 2.0 s |
 | Matching | 8.8 s | 1.8 s | 0.1 s |
@@ -369,11 +369,11 @@ For the 2,000-piece puzzle that needs no beam search:
 | Pictures, with writing the files | 20.4 s | 2.2 s | 1.0 s |
 | Start-up and exit | 1.5 s | 1.3 s | 1.4 s |
 
-Against `main`, the CPU gains from two things. The photo and picture steps now use every core. And the scoring loops are written so that each core works on 8 numbers at a time, which makes one score 6 times quicker.
+Against the first version, the CPU gains from two things. The photo and picture steps now use every core. And the scoring loops are written so that each core works on 8 numbers at a time, which makes one score 6 times quicker.
 
 ### Puzzles that need repair
 
-Repair used to run in plain Python, as it still does on `main`. It is now compiled and runs on all CPU cores. For the first row the beam search was switched off, because it usually solves these puzzles first.
+Repair used to run in plain Python. It is now compiled and runs on all CPU cores. For the first row the beam search was switched off, because it usually solves these puzzles first.
 
 | Puzzle | Before | Now |
 |---|---|---|
