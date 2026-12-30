@@ -1,0 +1,191 @@
+/* The table is the black cloth of the photos; what you hold in your hand is white card. */
+:root {
+  --cloth: #171716;
+  --cloth-up: #262624;
+  --cloth-line: #3b3b38;
+  --on-cloth: #ededea;
+  --on-cloth-quiet: #a3a39d;
+  --card: #ededea;
+  --card-down: #dcdcd7;
+  --card-line: #c4c4be;
+  --ink: #1d1d1b;
+  --ink-quiet: #5a5a55;
+  --blue: #2456d6;
+  --blue-down: #1b43ab;
+  --red: #c2302b;
+  --flat: #00a888;
+  --stud: #e76624;
+  --socket: #338ced;
+  --plate: Bahnschrift, "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  background: var(--cloth); color: var(--on-cloth); font: 15px/1.5 var(--text);
+}
+:focus-visible { outline: 3px solid #7ea2ff; outline-offset: 2px; }
+h1, h2, p, dl, dd, ol, figure, fieldset { margin: 0; padding: 0; }
+button, input, select { font: inherit; color: inherit; }
+button, summary, .switch, a.button { cursor: pointer; }
+
+/* ------------------------------------------------ the steps, as a row of joined pieces */
+header { display: flex; align-items: center; gap: 28px; padding: 14px 20px; }
+h1 { font: 600 19px/1 var(--plate); white-space: nowrap; }
+nav ol { display: flex; list-style: none; gap: 3px; }
+nav button {
+  position: relative; display: grid; min-width: 124px; padding: 7px 16px 8px 24px; border: 0; text-align: left;
+  background: var(--piece); color: var(--on); border-radius: 3px; line-height: 1.25;
+}
+nav li { --piece: var(--cloth-up); --on: var(--on-cloth-quiet); }
+nav li.open { --piece: #45453f; --on: var(--on-cloth); }
+nav li.here { --piece: var(--card); --on: var(--ink); }
+nav b { font: 600 15px/1.3 var(--plate); }
+nav span { font-size: 12.5px; opacity: .85; white-space: nowrap; }
+nav button:disabled { cursor: default; }
+nav li.open:not(.here) button:hover { --piece: #55554e; }
+nav li:not(:last-child) button::after { /* the stud that plugs into the next step */
+  content: ""; position: absolute; z-index: 1; right: -13px; top: calc(50% - 9px); width: 18px; height: 18px;
+  border-radius: 50%; background: var(--piece); box-shadow: 3px 0 0 -.5px var(--cloth);
+}
+#device { margin-left: auto; font-size: 12.5px; color: var(--on-cloth-quiet); text-align: right; }
+
+/* ------------------------------------------------ layout */
+main { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; padding: 0 16px 16px 20px; min-height: 0; }
+#stage { position: relative; min-width: 0; min-height: 0; }
+#card { background: var(--card); color: var(--ink); border-radius: 6px; padding: 20px; overflow: auto; scrollbar-width: thin; }
+#card > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
+h2 { font: 600 22px/1.2 var(--plate); }
+#card p { color: var(--ink-quiet); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.row p { flex: 1 1 120px; font-size: 13.5px; }
+.foot { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 14px 20px 20px; background: var(--card); border-top: 1px solid var(--card-line);
+  display: flex; justify-content: space-between; flex-direction: row-reverse; gap: 8px; }
+
+#card button, a.button {
+  padding: 8px 14px; border: 1px solid var(--card-line); border-radius: 5px; background: #fbfbfa; color: var(--ink);
+  font-weight: 600; font-size: 14.5px; line-height: 1.35; text-decoration: none; display: inline-block;
+}
+#card button:hover, a.button:hover { border-color: var(--ink-quiet); }
+#card button.main { background: var(--blue); border-color: var(--blue); color: #fff; }
+#card button.main:hover { background: var(--blue-down); }
+#card button.quiet { background: none; border-color: transparent; color: var(--ink-quiet); padding-inline: 6px; }
+#card button.quiet:hover { color: var(--ink); text-decoration: underline; }
+#card button:disabled { opacity: .45; cursor: default; }
+input[type="range"] { accent-color: var(--blue); width: 100%; margin: 0; }
+input[type="number"] { width: 68px; padding: 5px 7px; border: 1px solid var(--card-line); border-radius: 5px; background: #fbfbfa; }
+.switch { display: flex; gap: 9px; align-items: baseline; }
+.switch input { accent-color: var(--blue); width: 16px; height: 16px; margin: 0; translate: 0 2px; flex: none; }
+.slider > span { display: flex; justify-content: space-between; }
+progress { width: 100%; height: 8px; accent-color: var(--blue); }
+.notes { display: grid; gap: 8px; font-size: 14px; }
+.notes:empty { display: none; }
+.notes > * { padding-left: 11px; border-left: 3px solid var(--card-line); }
+.notes > .bad { border-color: var(--red); }
+#error { margin-top: 14px; padding-left: 11px; border-left: 3px solid var(--red); color: var(--ink) !important; overflow-wrap: anywhere; }
+details summary { color: var(--ink-quiet); }
+details[open] { display: grid; gap: 8px; }
+#card figure canvas { display: block; width: 100%; background: var(--cloth); border-radius: 4px; touch-action: none; }
+#loupe { height: clamp(150px, 27vh, 332px); object-fit: contain; }
+#loupe-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#result { display: grid; gap: 14px; }
+figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; font-size: 13px; color: var(--ink-quiet); overflow-wrap: anywhere; }
+.key { white-space: nowrap; }
+.key i { display: inline-block; width: 14px; height: 3px; margin: 0 3px 3px 7px; border-radius: 2px; }
+.key .flat { background: var(--flat); } .key .stud { background: var(--stud); } .key .socket { background: var(--socket); }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+dt { font-size: 13px; color: var(--ink-quiet); }
+dd { font: 600 21px/1.25 var(--plate); }
+dd small { font: 400 14px var(--text); color: var(--ink-quiet); }
+.hint { font-size: 13px; line-height: 1.45; }
+.stale dd { opacity: .45; }
+
+/* ------------------------------------------------ loading photos */
+#empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: 4px; text-align: center; color: var(--on-cloth-quiet); }
+#empty svg { width: 220px; margin-bottom: 14px; }
+#empty path { fill: none; stroke: #6d6d66; stroke-width: 2; stroke-dasharray: 7 6; stroke-linejoin: round; }
+#empty strong { font: 600 22px var(--plate); color: var(--on-cloth); }
+#dropping { position: absolute; inset: 0; display: grid; place-content: center; border: 2px dashed #7ea2ff; border-radius: 6px; background: rgb(23 23 22 / .88); font: 600 22px var(--plate); pointer-events: none; }
+
+/* ------------------------------------------------ the photos, laid out in rows */
+#tiles { height: 100%; overflow: auto; display: grid; gap: 10px; align-content: start; scrollbar-color: var(--cloth-line) transparent;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile, 150px), 1fr)); padding: 4px; }
+.tile { position: relative; }
+.tile .pick { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; border-radius: 4px; }
+.tile .view { position: relative; display: block; overflow: hidden; border-radius: 4px; background: #0f0f0e; }
+.tile img, .tile svg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.tile .label { display: block; padding: 3px 2px 0; font-size: 12.5px; color: var(--on-cloth-quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile.chosen .view { box-shadow: 0 0 0 2px var(--cloth), 0 0 0 4px var(--on-cloth); }
+.tile.chosen .label { color: var(--on-cloth); }
+.tile .pick:hover .label { color: var(--on-cloth); }
+.tile.bad .view { box-shadow: 0 0 0 2px #e4574f; }
+.tile.bad .label { color: #ff9a92; white-space: normal; }
+.tile .remove { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: var(--card); color: var(--ink); font-size: 17px; line-height: 1; opacity: 0; }
+.tile:hover .remove, .tile .remove:focus-visible { opacity: 1; }
+body:not([data-step="photos"]) .remove { display: none; }
+#tiles.only-bad .tile:not(.bad) { display: none; }
+.tile path { fill: none; stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.tile path.flat { stroke: var(--flat); } .tile path.stud { stroke: var(--stud); } .tile path.socket { stroke: var(--socket); }
+.tile path.outside { fill: rgb(0 0 0 / .62); fill-rule: evenodd; }
+.tile path.frame { stroke: var(--on-cloth); stroke-width: 1.5; }
+
+/* ------------------------------------------------ the threshold chart */
+#level-chart { position: relative; margin-bottom: -10px; font-size: 12px; cursor: ew-resize; touch-action: none; }
+#level-chart svg { display: block; width: 100%; overflow: visible; }
+#level-chart text { fill: var(--ink-quiet); font: 12px var(--text); }
+#level-chart .rule { stroke: var(--card-line); }
+#level-chart .bright { fill: #b0b0a9; }
+#level-chart .line { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#level-chart .dot { fill: var(--blue); stroke: var(--card); stroke-width: 2; }
+#level-chart .cut { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 6 4; }
+#level-chart .aim { stroke: var(--ink-quiet); }
+#level-chart output { position: absolute; top: 0; padding: 3px 8px; border-radius: 4px; background: var(--ink); color: var(--card); white-space: nowrap; pointer-events: none; }
+#level { width: calc(100% + 16px); margin: 0 -8px; }
+.ends { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--ink-quiet); }
+.ends label { color: var(--ink); font-size: 15px; }
+
+/* ------------------------------------------------ the table on which the puzzle is solved */
+#table { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+#board { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; border-radius: 4px; }
+#board:active { cursor: grabbing; }
+#phase { position: absolute; left: 8px; top: 4px; color: var(--on-cloth); font: 600 16px var(--plate); text-shadow: 0 0 6px var(--cloth), 0 0 3px var(--cloth); pointer-events: none; }
+#tip { position: absolute; max-width: 300px; padding: 6px 10px; border-radius: 4px; background: var(--card); color: var(--ink); font-size: 13.5px; line-height: 1.35; pointer-events: none; overflow-wrap: anywhere; }
+#transport { display: flex; align-items: center; gap: 14px; padding-top: 10px; }
+#transport input[type="range"] { flex: 1; accent-color: var(--on-cloth); }
+#transport button { height: 34px; padding: 0 12px; border: 1px solid var(--cloth-line); border-radius: 5px; background: var(--cloth-up); color: var(--on-cloth); }
+#transport button:hover { border-color: var(--on-cloth-quiet); }
+#play { width: 40px; padding: 0 !important; display: grid; place-content: center; }
+#play svg { width: 16px; fill: currentColor; }
+#counts { min-width: 178px; font-size: 13.5px; color: var(--on-cloth-quiet); font-variant-numeric: tabular-nums; }
+#speed { border: 0; display: flex; min-width: 0; }
+#speed legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#speed label { position: relative; cursor: pointer; }
+#speed input { position: absolute; opacity: 0; inset: 0; margin: 0; }
+#speed span { display: block; padding: 5px 10px; border: 1px solid var(--cloth-line); margin-left: -1px; font-size: 13.5px; }
+#speed label:first-of-type span { border-radius: 5px 0 0 5px; } #speed label:last-of-type span { border-radius: 0 5px 5px 0; }
+#speed input:checked + span { background: var(--card); color: var(--ink); }
+#speed input:focus-visible + span { outline: 3px solid #7ea2ff; }
+
+@media (max-width: 1080px) {
+  #device { display: none; }
+  nav button { min-width: 0; }
+}
+@media (max-width: 820px) {
+  body { display: block; }
+  html, body { height: auto; }
+  header { flex-wrap: wrap; gap: 10px; padding: 12px; }
+  nav, nav ol { width: 100%; }
+  nav li { flex: 1; }
+  nav button { width: 100%; padding: 7px 6px 8px 13px; }
+  nav b { font-size: 14px; }
+  nav span { overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
+  main { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
+  #stage { height: 62vh; }
+  #transport { flex-wrap: wrap; gap: 8px; } #transport input[type="range"] { flex: 1 1 60%; } #counts { min-width: 0; flex: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  nav button, .tile .remove { transition: background-color .15s, opacity .15s; }
+}

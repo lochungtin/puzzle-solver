@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puzzle solver</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body data-step="photos">
+
+<header>
+  <h1>Puzzle solver</h1>
+  <nav aria-label="Steps">
+    <ol>
+      <li><button type="button" data-step="photos"><b>Photos</b><span id="value-photos">none yet</span></button></li>
+      <li><button type="button" data-step="crop"><b>Crop</b><span id="value-crop">–</span></button></li>
+      <li><button type="button" data-step="threshold"><b>Threshold</b><span id="value-threshold">–</span></button></li>
+      <li><button type="button" data-step="solve"><b>Solve</b><span id="value-solve">–</span></button></li>
+    </ol>
+  </nav>
+  <p id="device" title="What the solver runs on">Starting…</p>
+</header>
+
+<main>
+  <section id="stage" aria-label="Table">
+    <div id="empty">
+      <svg viewBox="0 0 216 192" aria-hidden="true"><path d="M40 60H88C80 52 76 44 76 36A24 24 0 0 1 124 36C124 44 120 52 112 60H160V108C168 100 176 96 184 96A24 24 0 0 1 184 144C176 144 168 140 160 132V180H112C120 172 124 164 124 156A24 24 0 0 0 76 156C76 164 80 172 88 180H40V132C48 140 56 144 64 144A24 24 0 0 0 64 96C56 96 48 100 40 108Z"/></svg>
+      <p><strong>Drop your photos here</strong></p>
+      <p>PNG, JPEG, WebP, BMP or TIFF. They stay on this computer.</p>
+    </div>
+    <div id="tiles" hidden></div>
+    <div id="table" hidden>
+      <canvas id="board" tabindex="0" aria-label="The puzzle being solved"></canvas>
+      <p id="tip" role="status" hidden></p>
+      <p id="phase" aria-live="polite"></p>
+      <div id="transport" hidden>
+        <button type="button" id="play" aria-label="Play"><svg viewBox="0 0 16 16" aria-hidden="true"><path/></svg></button>
+        <input type="range" id="scrub" min="0" value="0" step="1" aria-label="Position in the replay">
+        <output id="counts"></output>
+        <fieldset id="speed"><legend>Speed</legend>
+          <label><input type="radio" name="speed" value="0.25"><span>¼×</span></label>
+          <label><input type="radio" name="speed" value="1" checked><span>1×</span></label>
+          <label><input type="radio" name="speed" value="4"><span>4×</span></label>
+        </fieldset>
+        <button type="button" id="fit">Fit</button>
+      </div>
+    </div>
+    <div id="dropping" hidden><p>Drop to load these photos</p></div>
+  </section>
+
+  <aside id="card">
+    <section data-for="photos">
+      <h2>Photos</h2>
+      <p>One piece per photo, lighter than the background behind it. The pieces may lie at any angle.</p>
+      <div class="row">
+        <button type="button" class="main" id="choose-files">Choose photos</button>
+        <button type="button" id="choose-folder">Choose a folder</button>
+      </div>
+      <input type="file" id="files" multiple accept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" hidden>
+      <input type="file" id="folder" webkitdirectory hidden>
+      <div id="uploading" hidden><progress id="upload-bar" max="1" value="0"></progress><p id="upload-text"></p></div>
+      <div id="upload-report" class="notes" role="status"></div>
+      <p class="hint" data-needs-photos>If you choose photos again, they replace these. Your files are not changed.</p>
+      <div class="foot" data-needs-photos>
+        <button type="button" id="remove-all" class="quiet">Remove all photos</button>
+        <button type="button" class="main" data-go="crop">Continue to cropping</button>
+      </div>
+    </section>
+
+    <section data-for="crop" hidden>
+      <h2>Crop</h2>
+      <label class="switch"><input type="checkbox" id="crop-on"><span>Crop every photo to its piece</span></label>
+      <p id="crop-why"></p>
+      <div id="crop-options">
+        <label class="slider"><span>Space around the piece <output id="room-value"></output></span>
+          <input type="range" id="room" min="2" max="60" step="1"></label>
+        <figure><canvas id="crop-view" tabindex="0" aria-label="The selected photo. Drag the frame, or move it with the arrow keys."></canvas>
+          <figcaption id="crop-caption"></figcaption></figure>
+        <button type="button" id="recentre" class="quiet" hidden>Put the frame back on the piece</button>
+      </div>
+      <div id="crop-notes" class="notes"></div>
+      <div class="foot"><button type="button" class="main" data-go="threshold">Continue to the threshold</button></div>
+    </section>
+
+    <section data-for="threshold" hidden>
+      <h2>Threshold</h2>
+      <figure><canvas id="loupe" aria-label="The selected piece, with everything below the threshold darkened"></canvas>
+        <figcaption><span id="loupe-name"></span>
+          <span class="key"><i class="flat"></i>flat <i class="stud"></i>stud <i class="socket"></i>socket</span></figcaption></figure>
+      <div id="level-chart"></div>
+      <div class="slider">
+        <input type="range" id="level" min="0" max="255" step="1" aria-label="Threshold, a grey level from 0 to 255">
+        <div class="ends"><span>dark</span><label>Threshold <input type="number" id="level-number" min="1" max="254" step="1"></label><span>light</span></div>
+      </div>
+      <dl id="readout">
+        <div><dt>Pieces read</dt><dd id="read-count">–</dd></div>
+        <div><dt>Joints that match</dt><dd id="match-count">–</dd></div>
+      </dl>
+      <div class="row"><button type="button" id="scan">Find the best value</button><p id="scan-text" role="status"></p></div>
+      <p class="hint">Everything brighter than the threshold counts as piece. A joint matches when a stud and a socket fit each other better than anything else. The more joints match, the better the threshold.</p>
+      <label class="switch" id="only-bad-label" hidden><input type="checkbox" id="only-bad"><span id="only-bad-text"></span></label>
+      <div class="foot"><button type="button" class="main" data-go="solve">Continue to solving</button></div>
+    </section>
+
+    <section data-for="solve" hidden>
+      <h2 id="solve-title">Solve</h2>
+      <p id="solve-text"></p>
+      <div id="result" hidden>
+        <dl id="figures"></dl>
+        <div id="solve-notes" class="notes"></div>
+        <label class="switch"><input type="checkbox" id="names"><span>Show the names of the pieces</span></label>
+        <div class="row">
+          <a class="button" href="/api/solution/png" download="solution.png">Save picture</a>
+          <a class="button" href="/api/solution/csv" download="solution.csv">Save list of places</a>
+        </div>
+      </div>
+      <button type="button" class="main" id="solve">Solve the puzzle</button>
+      <button type="button" id="stop" hidden>Stop</button>
+      <details id="size"><summary>Grid size</summary>
+        <p>The solver works this out from the flat edges. Only fill it in if that goes wrong.</p>
+        <div class="row"><label>Rows <input type="number" id="rows" min="1" max="1000"></label>
+          <label>Columns <input type="number" id="cols" min="1" max="1000"></label></div>
+      </details>
+    </section>
+    <p id="error" role="alert" hidden></p>
+  </aside>
+</main>
+</body>
+</html>
