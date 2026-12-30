@@ -34,7 +34,7 @@ class Clock:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="solver", description="Solve a jigsaw from photos of its pieces.")
-    parser.add_argument("images", nargs="?", default="src", help="folder of PNG photos, one piece each")
+    parser.add_argument("images", nargs="?", default="src/real", help="folder of PNG photos, one piece each")
     parser.add_argument("--out", default="out", help="folder for the results")
     parser.add_argument("--size", nargs=2, type=int, metavar=("ROWS", "COLS"), help="grid size, if known")
     parser.add_argument("--threshold", type=float, help="grey level separating piece from background")

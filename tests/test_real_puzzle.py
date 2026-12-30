@@ -25,7 +25,7 @@ TRUTH = score.truth(score.read(ROOT / "key.csv"))
 
 @pytest.fixture(scope="module")
 def images():
-    return {name: image for batch in read_batches(ROOT / "src") for name, image in zip(*batch)}
+    return {name: image for batch in read_batches(ROOT / "src" / "real") for name, image in zip(*batch)}
 
 
 def solved(images, engine, settings=Settings()):
@@ -46,7 +46,7 @@ def test_pieces_have_the_expected_edges(images, engine):
 
 @pytest.mark.parametrize("search", ["auto", "fast"])
 def test_command_line_solves_every_piece(tmp_path, engine, search):
-    assert main([str(ROOT / "src"), "--out", str(tmp_path), "--search", search, "--device", engine.NAME]) == 0
+    assert main([str(ROOT / "src" / "real"), "--out", str(tmp_path), "--search", search, "--device", engine.NAME]) == 0
     with open(tmp_path / "solution.csv", encoding="utf-8") as file:
         lines = list(csv.DictReader(file))
     found = {x["piece"]: (int(x["row"]), int(x["col"]), int(x["quarter_turns_cw"])) for x in lines}

@@ -7,7 +7,7 @@ Solve a 108-piece, all-white jigsaw from photos, using only the shape of the pie
 This version merges a GPU solver and a faster CPU solver. The first CPU version, which took 4.2 seconds, is commit `0fe1253`.
 
 ```
-uv run python -m solver     # solve src/, write the answer to out/
+uv run python -m solver     # solve src/real/, write the answer to out/
 uv run python score.py      # compare the answer with key.csv
 uv run pytest               # run the tests, on both devices
 ```
@@ -44,7 +44,7 @@ The rest is the same code for both, and runs on the CPU: reading photos in the b
 
 ## 2. The data
 
-- `src/000.png` to `src/107.png`: 528×528 crops, one white piece each on a dark background, in scrambled order.
+- `src/real/000.png` to `src/real/107.png`: 528×528 crops, one white piece each on a dark background, in scrambled order.
 - Each image was also given a random quarter turn (0, 90, 180 or 270 degrees, 27 images each). Quarter turns move pixels without changing them, so nothing was lost.
 - `key.csv`: maps each scrambled number to its original photo order and records its quarter turn. Used for scoring only.
 - `src/raw/`: the original photos. The solver must not read these, because their timestamps give away the order.
