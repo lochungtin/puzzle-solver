@@ -9,3 +9,8 @@ out/
 
 # original photos: 140 MB, never read by the solver
 src/raw/
+
+# made-up puzzles, 900 MB together. To make them again:
+#   python generate.py 1000 --seed 2
+#   python generate.py 2000
+src/synth*/

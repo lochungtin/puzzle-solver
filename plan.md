@@ -48,6 +48,12 @@ The rest is the same code for both, and runs on the CPU: reading photos in the b
 - Each image was also given a random quarter turn (0, 90, 180 or 270 degrees, 27 images each). Quarter turns move pixels without changing them, so nothing was lost.
 - `key.csv`: maps each scrambled number to its original photo order and records its quarter turn. Used for scoring only.
 - `src/raw/`: the original photos. The solver must not read these, because their timestamps give away the order.
+- `src/synth1000/` and `src/synth2000/`: made-up puzzles of 1,000 pieces (25×40) and 2,000 pieces (40×50), each with the answer in `truth.json`. They take about 300 MB and 600 MB, so they are not in git. These commands make the same ones again:
+
+  ```
+  uv run python generate.py 1000 --seed 2
+  uv run python generate.py 2000
+  ```
 
 What the tests found:
 
@@ -270,7 +276,8 @@ solver/
     outlines.py, matching.py, beam.py, pictures.py
     cores.py      shares work out over the CPU cores
 score.py        compares an answer with key.csv
-tests/          includes a generator for made-up puzzles of any size
+generate.py     writes photos of a made-up puzzle to src/synth<pieces>/
+tests/          synthetic.py cuts the made-up puzzles
 out/            generated files
 ```
 
