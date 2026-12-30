@@ -4,6 +4,8 @@ Directions are 0 up, 1 right, 2 down, 3 left. A piece with turn t has been rotat
 t quarter turns clockwise, so its side s faces direction (s + t) % 4.
 """
 
+import numpy as np
+
 from .match import MatchGraph
 from .shapes import FLAT
 
@@ -25,6 +27,24 @@ def spin(r, c, k):
 def outward(r, c, d):
     """How far a cell lies in direction d."""
     return (-r, c, r, -c)[d]
+
+
+# For the beam search: a set of directions is written as a sum of 1 for up, 2 for right,
+# 4 for down and 8 for left.
+
+
+def border_at(r, c, rows, cols):
+    """The directions in which a cell of a full grid lies on the border."""
+    return 1 * (r == 0) + 2 * (c == cols - 1) + 4 * (r == rows - 1) + 8 * (c == 0)
+
+
+def borders(kind):
+    """(flat, fits, start). When edge e faces up, the directions flat[e] of its piece are flat.
+    The edges with one such set x are fits[start[x] : start[x + 1]]."""
+    is_flat = np.reshape(kind, (-1, 4)) == FLAT
+    flat = sum(np.roll(is_flat, -d, axis=1) * 2**d for d in range(4)).ravel()
+    fits = np.argsort(flat, kind="stable")
+    return flat, fits, np.searchsorted(flat[fits], np.arange(17))
 
 
 class Cluster:

@@ -126,11 +126,11 @@ KERNEL void find_corners(const float2* outline, float min_turn, float* penalties
 // then measures each side and resamples it to CURVE points. Sockets are reversed, so
 // that a stud and its socket run alike.
 KERNEL void cut_edges(const float2* outline, const int* found, const int* state, float flat_limit, int* corner,
-                      float* tilt, int* kind, float* length, float* height, float2* curve, float2* centred)
+                      float* tilt, int* kind, float* length, float* height, float2* curve)
 {
     constexpr int SQUAD = 64;
     __shared__ float2 p[OUTLINE];
-    __shared__ float far[OUTLINE + 4], part[4][SQUAD], cell[8];
+    __shared__ float far[OUTLINE + 4], part[4][SQUAD];
     int image = blockIdx.x, me = threadIdx.x % SQUAD, side = threadIdx.x / SQUAD;
     if (state[image]) return;  // no corners, so nothing to cut
     for (int k = threadIdx.x; k < OUTLINE; k += 4 * SQUAD) p[k] = outline[image * OUTLINE + k];
@@ -194,20 +194,10 @@ KERNEL void cut_edges(const float2* outline, const int* found, const int* state,
     }
     SYNC;
 
-    float2 total = make_float2(0, 0), mine[(CURVE + SQUAD - 1) / SQUAD];
     for (int k = me; k < CURVE; k += SQUAD) {
         float want = whole * k / (CURVE - 1);
         int i = min(first_above(along, 0, steps + 1, want) - 1, steps - 1);
         float t = min(1.f, (want - along[i]) / (along[i + 1] - along[i]));
-        float2 x = at(i) + t * (at(i + 1) - at(i));
-        mine[k / SQUAD] = x;
-        total = total + x;
-    }
-    total.x = team_sum(total.x, cell, warp() & ~1, 2) / CURVE;
-    total.y = team_sum(total.y, cell, warp() & ~1, 2) / CURVE;
-    for (int k = me; k < CURVE; k += SQUAD) {
-        int slot = edge * CURVE + (type == SOCKET ? CURVE - 1 - k : k);
-        curve[slot] = mine[k / SQUAD];
-        centred[slot] = mine[k / SQUAD] - total;
+        curve[edge * CURVE + (type == SOCKET ? CURVE - 1 - k : k)] = at(i) + t * (at(i + 1) - at(i));
     }
 }

@@ -2,26 +2,28 @@
 
 import copy
 
-import cupy as cp
 import numpy as np
 from synthetic import cut
 
 from solver.settings import Settings
-from solver.shapes import measure
 
 
-def shapes_of(outlines, settings=Settings()):
-    length = np.array([len(outline) for outline in outlines], np.int32)
-    start = np.cumsum(length) - length
-    points = cp.asarray(np.concatenate(outlines), np.float32)
+def shapes_of(outlines, engine, settings=Settings()):
     names = [str(i) for i in range(len(outlines))]
-    return measure(names, points, cp.asarray(start, np.int32), cp.asarray(length), settings)
+    if engine.NAME == "cpu":
+        return engine.measure(names, [(outline, 0) for outline in outlines], settings)
+    import cupy as cp
+
+    length = np.array([len(outline) for outline in outlines], np.int32)
+    start = (np.cumsum(length) - length).astype(np.int32)
+    points = np.concatenate(outlines).astype(np.float32)
+    return engine.measure(names, tuple(cp.asarray(x) for x in (points, start, length)), settings)
 
 
-def make_puzzle(rows, cols, seed=0, noise=0.4, settings=Settings()):
+def make_puzzle(engine, rows, cols, seed=0, noise=0.4, settings=Settings()):
     """(shapes, cells): the pieces, shuffled and turned, and the true (row, col) of each."""
     outlines, cells = cut(rows, cols, seed, noise)
-    return shapes_of(outlines, settings), cells
+    return shapes_of(outlines, engine, settings), cells
 
 
 def plant(graph, cells, count, seed):
@@ -32,9 +34,10 @@ def plant(graph, cells, count, seed):
         a, b = int(rng.choice(graph.studs)), int(rng.choice(graph.sockets))
         (r, c), (r2, c2) = cells[a // 4], cells[b // 4]
         if abs(r - r2) + abs(c - c2) > 1 and abs(graph.edges.length[a] - graph.edges.length[b]) < 10:
-            graph.table[graph.place(a, b)] = 0.05 + 0.01 * len(planted)
+            graph.cost[graph.place(a, b)] = 0.05 + 0.01 * len(planted)
             planted.append((a, b))
-    graph.cost = graph.table.get()
+    if graph.engine.NAME == "gpu":
+        graph.scores.table.set(graph.cost)  # the GPU has a copy of its own
     graph._store()
     assert (graph.typical, graph.poor) == (typical, poor)
     return planted

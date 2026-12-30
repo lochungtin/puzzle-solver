@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Solves an all-white jigsaw from photos, using only the shape of the pieces"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "cupy-cuda12x>=14.3.0",
+    # only used if there is an NVIDIA card; there are no builds of it for other systems
+    "cupy-cuda12x>=14.3.0; sys_platform == 'linux' or (sys_platform == 'win32' and platform_machine == 'AMD64')",
     "numba>=0.68.1",
     "numpy",
     "opencv-python-headless",

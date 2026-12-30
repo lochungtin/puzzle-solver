@@ -1,4 +1,4 @@
-"""python -m solver [images] [--out out]"""
+"""python -m solver [images] [--out out] [--device auto|gpu|cpu]"""
 
 import argparse
 import csv
@@ -11,11 +11,11 @@ from pathlib import Path
 import numpy as np
 
 from .assemble import solve
-from .gpu import kernels, wait
+from .device import NoGPU, brief, start
 from .load import read_batches
 from .match import MatchGraph
 from .png import write_png
-from .render import Gallery, piece_sheet, solution_picture
+from .render import piece_sheet, solution_picture
 from .settings import Settings
 from .shapes import KIND_NAMES, read_shapes
 
@@ -39,31 +39,53 @@ def main(argv=None):
     parser.add_argument("--size", nargs=2, type=int, metavar=("ROWS", "COLS"), help="grid size, if known")
     parser.add_argument("--threshold", type=float, help="grey level separating piece from background")
     parser.add_argument("--search", choices=("auto", "full", "fast"), default="auto", help="how to find candidate joints")
+    parser.add_argument(
+        "--device", choices=("auto", "gpu", "cpu"), default="auto",
+        help="what to run on; auto takes the GPU if there is a usable one, else the CPU",
+    )  # fmt: skip
     args = parser.parse_args(argv)
-
     settings = Settings()
     if args.threshold is not None:
         settings = replace(settings, threshold=args.threshold)
+
     clock = Clock()
-    kernels(settings).load()
-    clock.lap("start_gpu")
+    try:
+        engine, device = start("cpu" if args.device == "cpu" else "gpu", settings)
+    except NoGPU as reason:
+        if args.device == "gpu":
+            sys.exit(f"The GPU cannot be used: {reason}")
+        print(f"Using the CPU, because the GPU cannot be used: {reason}")
+        engine, device = start("cpu", settings)
+    try:
+        return run(args, settings, engine, device, clock)
+    except engine.Trouble as error:
+        if args.device == "gpu":
+            raise
+        print(f"The GPU gave up, so starting again on the CPU. {brief(error)}")
+    clock.lap("gpu_attempt")
+    clock.times = {"gpu_attempt": sum(clock.times.values())}
+    return run(args, settings, *start("cpu", settings), clock)
+
+
+def run(args, settings, engine, device, clock):
+    clock.lap("start")
 
     def timed(batches):
         for batch in batches:
             clock.lap("read")  # only the time spent waiting for the decoder
             yield batch
-            wait()
+            engine.wait()
             clock.lap("outlines_and_edges")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    gallery = Gallery(settings)
-    shapes = read_shapes(timed(read_batches(args.images)), settings, gallery)
-    wait()
+    gallery = engine.Gallery(settings)
+    shapes = read_shapes(timed(read_batches(args.images)), settings, engine, gallery)
+    engine.wait()
     clock.lap("outlines_and_edges")
     write_png(out / "pieces.png", piece_sheet(gallery))
     clock.lap("piece_sheet")
-    graph = MatchGraph(shapes.edges, settings, args.search)
+    graph = MatchGraph(shapes.edges, settings, engine, args.search)
     clock.lap("matching")
     solution = solve(graph, args.size)
     clock.lap("assembly")
@@ -80,6 +102,7 @@ def main(argv=None):
     unsure = np.argsort(shapes.margin)[:3].tolist()
     report = {
         "complete": solution.complete,
+        "device": device,
         "grid": [solution.rows, solution.cols],
         "pieces": len(shapes),
         "missing_from_grid": solution.missing,
@@ -102,7 +125,7 @@ def main(argv=None):
     state = "Solved" if solution.complete else "NOT solved"
     print(f"{state}: {len(solution.spots)} of {len(shapes)} pieces placed in {solution.rows}x{solution.cols} ({solution.method})")
     print(f"Joint gap: typical {np.median(costs):.2f} px, worst {costs.max():.2f} px")
-    print(f"Time: {sum(clock.times.values()):.2f} s. Results in {out}")
+    print(f"Time: {sum(clock.times.values()):.2f} s on the {device}. Results in {out}")
     return 0 if solution.complete else 1
 
 

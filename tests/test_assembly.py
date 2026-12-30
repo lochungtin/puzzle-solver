@@ -1,6 +1,5 @@
 from dataclasses import replace
 
-import cupy as cp
 import numpy as np
 import pytest
 from puzzles import make_puzzle, plant
@@ -14,8 +13,8 @@ from solver.settings import Settings
 from solver.shapes import FLAT, STUD, join
 
 
-def solve(shapes, settings=Settings()):
-    return assemble.solve(MatchGraph(shapes.edges, settings))
+def solve(shapes, engine, settings=Settings()):
+    return assemble.solve(MatchGraph(shapes.edges, settings, engine))
 
 
 def assert_solved(solution, cells):
@@ -42,44 +41,44 @@ def test_spin_turns_up_into_right():
     assert spin(*spin(2, 5, 1), 3) == (2, 5)
 
 
-def test_growing_alone_solves_a_clean_puzzle():
-    shapes, cells = make_puzzle(9, 12, seed=1)
-    solution = solve(shapes)
+def test_growing_alone_solves_a_clean_puzzle(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=1)
+    solution = solve(shapes, engine)
     assert solution.method == "grow"
     assert_solved(solution, cells)
 
 
-def test_gap_filling_alone_can_solve_it():
-    shapes, cells = make_puzzle(9, 12, seed=2, noise=0.8)
+def test_gap_filling_alone_can_solve_it(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=2, noise=0.8)
     # no match is trusted by itself, so growing is left with single pieces
-    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False, min_confidence=1e9))
+    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False, min_confidence=1e9), engine)
     found = assemble.attempt(graph, (9, 12, 0))
     assert found.grown == 1 and found.placed == 108
     assert share_correct(found.board.joints(found.base), cells) == 1
 
 
-def test_many_leftovers_go_to_the_beam_instead():
-    shapes, cells = make_puzzle(9, 12, seed=2, noise=0.8)
-    solution = solve(shapes, replace(Settings(), use_squares=False, min_confidence=1e9))
+def test_many_leftovers_go_to_the_beam_instead(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=2, noise=0.8)
+    solution = solve(shapes, engine, replace(Settings(), use_squares=False, min_confidence=1e9))
     assert solution.method == "beam"
     assert_solved(solution, cells)
 
 
 @pytest.mark.parametrize("seed, noise, count", [(2, 0.4, 4), (7, 1.0, 5), (3, 1.0, 8)])
-def test_planted_false_joints_do_not_mislead(seed, noise, count):
-    shapes, cells = make_puzzle(9, 12, seed=seed, noise=noise)
-    graph = MatchGraph(shapes.edges, Settings())
+def test_planted_false_joints_do_not_mislead(engine, seed, noise, count):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=seed, noise=noise)
+    graph = MatchGraph(shapes.edges, Settings(), engine)
     plant(graph, cells, count, seed)
     assert_solved(assemble.solve(graph), cells)
 
 
-def test_running_out_of_gpu_memory_keeps_the_partial_result(monkeypatch):
+def test_running_out_of_memory_keeps_the_partial_result(engine, monkeypatch):
     def full(*args):
-        raise cp.cuda.memory.OutOfMemoryError(0, 0, 0)
+        raise engine.OutOfMemory(0, 0, 0)
 
-    shapes, cells = make_puzzle(9, 12, seed=2, noise=0.8)
+    shapes, cells = make_puzzle(engine, 9, 12, seed=2, noise=0.8)
     # growing alone gets nowhere here, so everything depends on what follows the beam
-    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False, min_confidence=1e9))
+    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False, min_confidence=1e9), engine)
     monkeypatch.setattr(assemble, "beam", full)
     solution = assemble.solve(graph)
     assert solution.method == "grow + fill"
@@ -88,9 +87,9 @@ def test_running_out_of_gpu_memory_keeps_the_partial_result(monkeypatch):
 
 @pytest.mark.parametrize("rows, cols", [(9, 12), (12, 9)])
 @pytest.mark.parametrize("width", [200, 5000])
-def test_beam_alone_can_solve_it(rows, cols, width):
-    shapes, cells = make_puzzle(9, 12, seed=6, noise=1.0)
-    graph = MatchGraph(shapes.edges, Settings())
+def test_beam_alone_can_solve_it(engine, rows, cols, width):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=6, noise=1.0)
+    graph = MatchGraph(shapes.edges, Settings(), engine)
     spots = assemble.beam(graph, rows, cols, 0, width)
     assert len(spots) == 108
     assert share_correct(assemble.joints_of(graph, spots), cells) == 1
@@ -128,13 +127,13 @@ def plain_beam(graph, rows, cols, missing):
 
 
 @pytest.mark.parametrize("seed, noise, missing", [(0, 1.5, 0), (1, 2.5, 0), (2, 2.5, 0), (3, 1.0, 1), (4, 2.0, 1)])
-def test_wide_beam_finds_the_cheapest_grid(seed, noise, missing):
-    shapes, _ = make_puzzle(3, 4, seed=seed, noise=noise)
+def test_wide_beam_finds_the_cheapest_grid(engine, seed, noise, missing):
+    shapes, _ = make_puzzle(engine, 3, 4, seed=seed, noise=noise)
     if missing:
         shapes = shapes.without(5)
     # accept poor joints, so that many wrong grids compete with the true one
-    graph = MatchGraph(shapes.edges, replace(Settings(), poor_factor=8.0))
-    graph.score_everything()
+    graph = MatchGraph(shapes.edges, replace(Settings(), poor_factor=8.0), engine)
+    graph.allow_all_joints()
     spots = assemble.beam(graph, 4, 3, missing, 60_000)
     filled, cost = plain_beam(graph, 4, 3, missing)
     found = sum(cost for *_, cost in assemble.joints_of(graph, spots))
@@ -143,43 +142,43 @@ def test_wide_beam_finds_the_cheapest_grid(seed, noise, missing):
 
 
 @pytest.mark.parametrize("lost", [(0, 0), (0, 5), (4, 6)], ids=["corner", "border", "interior"])
-def test_a_lost_piece_leaves_one_hole(lost):
-    shapes, cells = make_puzzle(9, 12, seed=4)
+def test_a_lost_piece_leaves_one_hole(engine, lost):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=4)
     gone = cells.index(lost)
-    solution = solve(shapes.without(gone))
+    solution = solve(shapes.without(gone), engine)
     assert solution.complete and solution.missing == 1
     assert share_correct(solution.joints, cells[:gone] + cells[gone + 1 :]) == 1
 
 
 @pytest.mark.parametrize("lost", [(0, 0), (0, 5), (4, 6)], ids=["corner", "border", "interior"])
-def test_the_beam_can_leave_a_hole(lost):
-    shapes, cells = make_puzzle(9, 12, seed=4)
+def test_the_beam_can_leave_a_hole(engine, lost):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=4)
     gone = cells.index(lost)
-    graph = MatchGraph(shapes.without(gone).edges, Settings())
-    graph.score_everything()
+    graph = MatchGraph(shapes.without(gone).edges, Settings(), engine)
+    graph.allow_all_joints()
     spots = assemble.beam(graph, 12, 9, 1, 4000)
     assert len(spots) == 107
     assert share_correct(assemble.joints_of(graph, spots), cells[:gone] + cells[gone + 1 :]) == 1
 
 
-def test_a_foreign_piece_is_reported_not_forced_in():
-    shapes, cells = make_puzzle(6, 8, seed=5)
-    others, _ = make_puzzle(6, 8, seed=99)
+def test_a_foreign_piece_is_reported_not_forced_in(engine):
+    shapes, cells = make_puzzle(engine, 6, 8, seed=5)
+    others, _ = make_puzzle(engine, 6, 8, seed=99)
     interior = cells.index((3, 3))
     kinds, other_kinds = shapes.edges.kind.reshape(-1, 4), others.edges.kind.reshape(-1, 4)
     studs = (kinds[interior] == STUD).sum()
     swap = next(o for o, k in enumerate(other_kinds) if FLAT not in k and (k == STUD).sum() == studs)
     rows = np.arange(48)
     rows[interior] = 48 + swap
-    solution = solve(join([shapes, others], rows))
+    solution = solve(join([shapes, others], rows), engine)
     assert solution.unplaced == [interior]
     assert not solution.complete
 
 
-def test_border_rules():
-    shapes, cells = make_puzzle(3, 4, seed=3)
+def test_border_rules(engine):
+    shapes, cells = make_puzzle(engine, 3, 4, seed=3)
     corner, middle = cells.index((0, 0)), cells.index((1, 1))
-    board = Board(MatchGraph(shapes.edges, Settings()), 3, 4)
+    board = Board(MatchGraph(shapes.edges, Settings(), engine), 3, 4)
     outside = next(d for d in range(4) if board.flat_facing(corner, d))
     step = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}[outside]
     costs, clash = board.check(board.group[corner], [(middle, *step, 0)])
@@ -187,9 +186,9 @@ def test_border_rules():
 
 
 @pytest.mark.parametrize("noise, method", [(1.0, None), (1.6, "beam")])
-def test_a_large_puzzle_uses_the_fast_search_and_is_solved(noise, method):
-    shapes, cells = make_puzzle(20, 25, seed=1, noise=noise)
-    graph = MatchGraph(shapes.edges, Settings())
+def test_a_large_puzzle_uses_the_fast_search_and_is_solved(engine, noise, method):
+    shapes, cells = make_puzzle(engine, 20, 25, seed=1, noise=noise)
+    graph = MatchGraph(shapes.edges, Settings(), engine)
     assert graph.stats["mode"] == "fast"
     solution = assemble.solve(graph)
     assert method in (None, solution.method)

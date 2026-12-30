@@ -99,11 +99,11 @@ def plain_attempt(everything, dims, banned, fill):
         (3, 1.9, 5, replace(Settings(), keep=6)),
     ],
 )
-def test_attempts_match_the_plain_version(seed, noise, planted, settings, fill):
-    shapes, cells = make_puzzle(9, 12, seed=seed, noise=noise)
-    graph = MatchGraph(shapes.edges, settings)
+def test_attempts_match_the_plain_version(engine, seed, noise, planted, settings, fill):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=seed, noise=noise)
+    graph = MatchGraph(shapes.edges, settings, engine)
     plant(graph, cells, planted, seed)
-    graph.score_everything()
+    graph.scores.complete()  # or plain_attempt would have to do it in several graphs
     rng = np.random.default_rng(seed)
     matches = list(zip(*(x.tolist() for x in graph.mutual_best()[2:])))
     bans = [frozenset(matches[i] for i in rng.choice(len(matches), size, replace=False)) for size in (0, 1, 3, 10)]
@@ -116,9 +116,9 @@ def right_joints(graph, attempt, cells):
     return share_correct(assemble.joints_of(graph, attempt.spots), cells)
 
 
-def test_a_ban_does_not_keep_a_piece_out():
-    shapes, cells = make_puzzle(9, 12, seed=1)
-    graph = MatchGraph(shapes.edges, Settings())
+def test_a_ban_does_not_keep_a_piece_out(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=1)
+    graph = MatchGraph(shapes.edges, Settings(), engine)
     piece = cells.index((4, 6))
     banned = {(a, b) for a, b in zip(*(x.tolist() for x in graph.mutual_best()[2:])) if piece in (a // 4, b // 4)}
     assert len(banned) == 4
@@ -129,10 +129,10 @@ def test_a_ban_does_not_keep_a_piece_out():
 
 
 @pytest.mark.parametrize("seed, planted", [(0, 8), (0, 12), (1, 12)])
-def test_repair_finds_planted_false_joints(monkeypatch, seed, planted):
-    shapes, cells = make_puzzle(9, 12, seed=seed)
+def test_repair_finds_planted_false_joints(engine, monkeypatch, seed, planted):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=seed)
     # switch off the square check and the beam, which would otherwise step in first
-    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False))
+    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False), engine)
     planted = plant(graph, cells, planted, seed)
     monkeypatch.setattr(assemble, "beam", lambda *a, **k: {})
     solution = assemble.solve(graph)
@@ -142,24 +142,24 @@ def test_repair_finds_planted_false_joints(monkeypatch, seed, planted):
 
 
 @pytest.mark.parametrize("seed, noise", [(0, 1.9), (0, 2.0), (4, 2.0), (3, 2.1)])
-def test_repair_solves_very_rough_pieces(seed, noise):
-    shapes, cells = make_puzzle(9, 12, seed=seed, noise=noise)
-    graph = MatchGraph(shapes.edges, Settings())
+def test_repair_solves_very_rough_pieces(engine, seed, noise):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=seed, noise=noise)
+    graph = MatchGraph(shapes.edges, Settings(), engine)
     best, made = repair(graph, 9, 12)
     assert made > 1  # one attempt was not enough
     assert best.placed == 108 and right_joints(graph, best, cells) == 1
 
 
-def test_repair_gives_up_soon_when_a_piece_cannot_fit():
-    shapes, cells = make_puzzle(9, 12, seed=1, noise=1.0)
-    others, _ = make_puzzle(6, 8, seed=99, noise=1.0)
+def test_repair_gives_up_soon_when_a_piece_cannot_fit(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=1, noise=1.0)
+    others, _ = make_puzzle(engine, 6, 8, seed=99, noise=1.0)
     interior = cells.index((4, 6))
     kinds, other_kinds = shapes.edges.kind.reshape(-1, 4), others.edges.kind.reshape(-1, 4)
     studs = (kinds[interior] == STUD).sum()
     swap = next(o for o, k in enumerate(other_kinds) if FLAT not in k and (k == STUD).sum() == studs)
     rows = np.arange(108)
     rows[interior] = 108 + swap
-    graph = MatchGraph(join([shapes, others], rows).edges, Settings())
+    graph = MatchGraph(join([shapes, others], rows).edges, Settings(), engine)
     best, made = repair(graph, 9, 12)
     assert best.placed == 107 and interior not in best.spots
     cells[interior] = (-9, -9)  # no joint is expected there

@@ -4,26 +4,28 @@ them and assemble again.
 One attempt is the growing and filling of assemble.py, written out as compiled code (Numba).
 Every set of banned joints is an attempt of its own, so many run side by side, one per CPU
 core. The tests check that both versions of an attempt agree to the last joint.
+
+This runs on the CPU with either engine. It is all decisions and look-ups, one after the
+other, and a graphics card is no good at that.
 """
 
-import os
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 from numba import njit
 
+from .cpu.cores import on_every_core
+from .cpu.matching import KIND, RANK, closest_point, edge_table, fit_data, place
 from .match import MatchGraph
-from .shapes import FLAT, SOCKET, STUD
+from .shapes import FLAT, SOCKET
 
 # Two habits below keep compiling short. Functions are given a few wide tables, not many
 # arrays. And variables that are passed on start as np.int64(0), not as 0, because Numba would
 # compile an extra version of each function for the constant.
 
-# puzzle.edge has a row per edge. The last three are only filled in for studs.
-KIND, RANK, FIRST, STOP, OFFSET = range(5)
-Puzzle = namedtuple("Puzzle", "edge cost near near_cost poor rows cols small_leftover")
+# puzzle.edge is the edge_table of cpu/matching.py, and puzzle.fit its fit_data.
+Puzzle = namedtuple("Puzzle", "edge cost fit near near_cost poor rows cols small_leftover")
 
 # grid.piece has a row per piece. Clusters are named after their first piece, and what
 # belongs to a cluster is in that piece's row.
@@ -135,18 +137,25 @@ def _banned(bans, a, b):
 
 
 @njit
-def _joint(puzzle, bans, a, b):
-    """MatchGraph.joint, with infinity for banned joints."""
-    edge = puzzle.edge
-    if edge[a, KIND] == SOCKET:
-        a, b = b, a
-    if edge[a, KIND] != STUD or edge[b, KIND] != SOCKET or a // 4 == b // 4:
+def _known(puzzle, bans, a, b):
+    """MatchGraph.joint, with infinity for banned joints. NaN if there is no score yet."""
+    at = place(puzzle.edge, a, b)
+    if at < 0:
         return np.inf
-    k = edge[b, RANK]
-    if not edge[a, FIRST] <= k < edge[a, STOP]:
-        return np.inf
-    cost = float(puzzle.cost[edge[a, OFFSET] + k - edge[a, FIRST]])
+    cost = float(puzzle.cost[at])
     return cost if cost > puzzle.poor or not _banned(bans, a, b) else np.inf
+
+
+@njit
+def _joint(puzzle, bans, a, b):
+    """The same, but works out the score if there is none."""
+    cost = _known(puzzle, bans, a, b)
+    if cost != cost:
+        # Another attempt may be scoring the same joint right now, with the same result.
+        s, k = (b, a) if puzzle.edge[a, KIND] == SOCKET else (a, b)
+        cost = float(closest_point(puzzle.fit, puzzle.edge[s, RANK], puzzle.edge[k, RANK]))
+        puzzle.cost[place(puzzle.edge, a, b)] = cost
+    return cost
 
 
 @njit
@@ -366,7 +375,10 @@ def _look_at(puzzle, bans, grid, base, r, c, trying_all, refused, tried, stamp, 
             candidates, count = count, 0
             for i in range(candidates):
                 way = ways[i]
-                cost = _joint(puzzle, bans, facing[d], way // 4 * 4 + (d - way) % 4)
+                o = way // 4 * 4 + (d - way) % 4
+                cost = _known(puzzle, bans, facing[d], o)
+                if cost != cost:  # calling _joint for all of them would nearly double the time of an attempt
+                    cost = _joint(puzzle, bans, facing[d], o)
                 if cost <= puzzle.poor:
                     ways[count], costs[count] = way, costs[i] + cost
                     count += 1
@@ -615,19 +627,17 @@ class Workshop:
     """Runs attempts, many at a time."""
 
     def __init__(self, graph: MatchGraph, rows, cols):
-        graph.score_everything()
+        graph.allow_all_joints()
         self.graph, self.count = graph, len(graph.kind) // 4
-        edge = np.zeros((len(graph.kind), 5), np.int64)
-        edge[:, KIND], edge[:, RANK] = graph.kind, graph.rank
-        edge[graph.studs, FIRST:] = np.c_[graph.first, graph.stop, graph.offset[:-1]]
-        small = graph.settings.small_leftover
-        self.puzzle = Puzzle(edge, graph.cost, graph.near, graph.near_cost, float(graph.poor), rows, cols, small)
-        self.pool = ThreadPoolExecutor(os.cpu_count())
+        self.puzzle = Puzzle(
+            edge_table(graph), graph.cost, fit_data(graph), graph.near, graph.near_cost, float(graph.poor), rows, cols,
+            graph.settings.small_leftover,
+        )  # fmt: skip
         self.made = 0
 
     def attempts(self, bans, fill=True):
         self.made += len(bans)
-        return list(self.pool.map(lambda banned: self._run(banned, fill), bans))
+        return on_every_core(lambda banned: self._run(banned, fill), bans)
 
     def _run(self, banned, fill):
         squares, sure, studs, sockets = self.graph.mutual_best(banned)

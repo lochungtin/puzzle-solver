@@ -1,12 +1,14 @@
 """Read the piece photos, a batch at a time."""
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-BATCH = 32  # photos per trip to the GPU
+BATCH = 32
+WAITING = 400 * 2**20  # bytes of photos that may wait in memory for their turn
 
 
 def read_image(path):
@@ -20,21 +22,28 @@ def read_image(path):
 def read_batches(folder):
     """(names, images) for the PNG files directly inside a folder, batch by batch.
 
-    Decoding starts at once and carries on in the background, so the GPU can work on
-    one batch while the next is being read.
+    Decoding starts at once and carries on in the background, while the batches before
+    are being worked on. It only gets so far ahead that memory does not fill up.
     """
     paths = sorted(Path(folder).glob("*.png"))
     if not paths:
         raise FileNotFoundError(f"no PNG files in {folder}")
+    first = read_image(paths[0])
+    ahead = max(2 * BATCH, WAITING // first.nbytes)
     pool = ThreadPoolExecutor()
-    jobs = [pool.submit(read_image, path) for path in paths]
-    pool.shutdown(wait=False)
+    jobs = deque(pool.submit(read_image, path) for path in paths[1:ahead])
 
     def batches():
-        for at in range(0, len(paths), BATCH):
-            images = [job.result() for job in jobs[at : at + BATCH]]
-            jobs[at : at + BATCH] = [None] * len(images)  # let go of the memory
-            yield [path.stem for path in paths[at : at + BATCH]], images
+        images = [first]
+        try:
+            for at in range(0, len(paths), BATCH):
+                names = [path.stem for path in paths[at : at + BATCH]]
+                images += [jobs.popleft().result() for _ in names[len(images) :]]
+                jobs.extend(pool.submit(read_image, path) for path in paths[at + ahead : at + ahead + BATCH])
+                yield names, images
+                images = []
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     return batches()
 

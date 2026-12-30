@@ -35,4 +35,6 @@ class Settings:
     repair_tries: int = 24  # joints of one attempt to doubt, one at a time
     repair_width: int = 8  # attempts to go on from in each round
     repair_patience: int = 2  # give up after this many rounds without progress
-    beam_widths: tuple = (4_000, 64_000)  # partial grids kept; the next is tried if one falls short
+    # partial grids kept by the beam search; the next number is tried if one falls short
+    gpu_beam_widths: tuple = (4_000, 64_000)
+    cpu_beam_widths: tuple = (1_000, 8_000)

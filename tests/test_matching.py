@@ -1,8 +1,7 @@
-"""Stage 5, checked against plain implementations that run on the CPU."""
+"""Stage 5, checked against plain implementations."""
 
 from dataclasses import replace
 
-import cupy as cp
 import numpy as np
 import pytest
 from puzzles import make_puzzle, without
@@ -13,8 +12,8 @@ from solver.shapes import STUD
 
 
 @pytest.fixture(scope="module")
-def puzzle():
-    shapes, cells = make_puzzle(9, 12, seed=11, noise=0.8)
+def puzzle(engine):
+    shapes, cells = make_puzzle(engine, 9, 12, seed=11, noise=0.8)
     return shapes.edges, cells
 
 
@@ -73,33 +72,33 @@ def pairs_of(graph, count, limit, seed=0):
 
 
 @pytest.mark.parametrize("settings", [Settings(), replace(Settings(), icp_rounds=2, icp_window=9, curve_points=64)])
-def test_scores_match_a_plain_implementation(settings):
-    edges = make_puzzle(5, 6, seed=2, noise=0.8, settings=settings)[0].edges
-    graph, curve = MatchGraph(edges, settings), edges.centred.get().astype(float)
+def test_scores_match_a_plain_implementation(engine, settings):
+    edges = make_puzzle(engine, 5, 6, seed=2, noise=0.8, settings=settings)[0].edges
+    graph, curve = MatchGraph(edges, settings, engine), edges.centred.astype(float)
     for a, b, at in pairs_of(graph, 40, settings.length_limit):
         plain = plain_score(curve[a], curve[b], settings.icp_rounds, settings.icp_window)
         assert graph.cost[at] == pytest.approx(plain, abs=2e-3)
 
 
 @pytest.mark.parametrize("band", [3, 6])
-def test_dtw_matches_a_plain_implementation(puzzle, band):
+def test_dtw_matches_a_plain_implementation(engine, puzzle, band):
     edges, _ = puzzle
     settings = replace(Settings(), dtw_band=band)
-    graph, curve = MatchGraph(edges, settings), edges.centred.get().astype(float)
-    totals = graph.warp_totals().get()
+    graph, curve = MatchGraph(edges, settings, engine), edges.centred.astype(float)
+    totals = graph.scores.warp_totals()
     for a, b, at in pairs_of(graph, 25, settings.length_limit):
-        assert totals[at] == pytest.approx(plain_dtw(curve[a], curve[b], band), rel=1e-4)
+        assert float(totals[at]) == pytest.approx(plain_dtw(curve[a], curve[b], band), rel=1e-4)
 
 
 @pytest.mark.parametrize("keep", [5, 32, 200])
-def test_nearest_partners_match_a_full_sort(puzzle, keep):
+def test_nearest_partners_match_a_full_sort(engine, puzzle, keep):
     edges, _ = puzzle
-    graph = MatchGraph(edges, replace(Settings(), keep=keep))
+    graph = MatchGraph(edges, replace(Settings(), keep=keep), engine)
     length = edges.length
     # few distinct values, so that ties are common
-    values = np.random.default_rng(1).integers(1, 400, len(graph.table)).astype(np.float32) / 7
+    values = np.random.default_rng(1).integers(1, 400, len(graph.cost)).astype(np.float32) / 7
     for by_socket, (mine, others) in enumerate(((graph.studs, graph.sockets), (graph.sockets, graph.studs))):
-        cost, who = (x.get() for x in graph.nearest(cp.asarray(values), by_socket))
+        cost, who = graph.scores.nearest(by_socket, values)
         for row, edge in enumerate(mine.tolist()):
             near = [o for o in others.tolist() if abs(length[o] - length[edge]) <= 10]
             full = np.sort([values[graph.place(*graph.link(edge, o))] for o in near])[:keep]
@@ -121,9 +120,9 @@ def true_joints(edges, cells, graph):
     return found
 
 
-def test_large_puzzle_search_keeps_the_true_joints(puzzle):
+def test_large_puzzle_search_keeps_the_true_joints(engine, puzzle):
     edges, cells = puzzle
-    full, fast = MatchGraph(edges, Settings(), "full"), MatchGraph(edges, Settings(), "fast")
+    full, fast = (MatchGraph(edges, Settings(), engine, mode) for mode in ("full", "fast"))
     scored = [{(a, b) for a in graph.studs.tolist() for c, b in graph.options(a)} for graph in (full, fast)]
     kept = [~np.isnan(graph.cost) for graph in (full, fast)]
     joints = true_joints(edges, cells, full)
@@ -134,23 +133,23 @@ def test_large_puzzle_search_keeps_the_true_joints(puzzle):
     assert sum(joint in scored[1] for joint in joints) >= in_full - 1
 
 
-def test_scores_do_not_depend_on_rotation(puzzle):
+def test_scores_do_not_depend_on_rotation(engine, puzzle):
     edges, _ = puzzle
-    angle = np.random.default_rng(0).uniform(0, 2 * np.pi, len(edges.kind))
-    c, s = cp.asarray(np.cos(angle), np.float32)[:, None], cp.asarray(np.sin(angle), np.float32)[:, None]
-    x, y = edges.centred[..., 0], edges.centred[..., 1]
-    turned = replace(edges, centred=cp.stack([c * x - s * y, s * x + c * y], -1))
-    a, b = MatchGraph(edges, Settings()).cost, MatchGraph(turned, Settings()).cost
+    angle = np.random.default_rng(0).uniform(0, 2 * np.pi, (len(edges.kind), 1))
+    c, s = np.cos(angle), np.sin(angle)
+    x, y = edges.curve[..., 0], edges.curve[..., 1]
+    turned = replace(edges, curve=np.stack([c * x - s * y, s * x + c * y], -1).astype(np.float32))
+    a, b = (MatchGraph(e, Settings(), engine).cost for e in (edges, turned))
     known = ~np.isnan(a)
     assert np.array_equal(known, ~np.isnan(b))
     assert np.abs(a - b)[known].max() < 0.01
 
 
-def test_scoring_on_demand_equals_scoring_everything(puzzle):
+def test_scoring_on_demand_equals_scoring_everything(engine, puzzle):
     edges, _ = puzzle
     settings = replace(Settings(), full_search_limit=0, keep=4)
-    graph, complete = MatchGraph(edges, settings), MatchGraph(edges, settings)
-    complete.score_everything()
+    graph, complete = (MatchGraph(edges, settings, engine) for _ in range(2))
+    complete.scores.complete()
     assert not np.isnan(complete.cost).any()
     asked = pairs_of(graph, 60, settings.length_refuse)
     assert any(np.isnan(graph.cost[at]) for _, _, at in asked)
@@ -189,9 +188,9 @@ def plain_mutual_best(graph):
     return sorted(found, key=lambda t: (-t[0], -t[3], t[1]))
 
 
-def test_mutual_best_matches_a_plain_implementation(puzzle):
+def test_mutual_best_matches_a_plain_implementation(engine, puzzle):
     edges, _ = puzzle
-    graph, rng = MatchGraph(edges, Settings()), np.random.default_rng(4)
+    graph, rng = MatchGraph(edges, Settings(), engine), np.random.default_rng(4)
     for banned in (0, 1, 30):
         best = [(a, graph.options(a)[0][1]) for a in rng.choice(graph.studs, banned, replace=False).tolist()]
         squares, sure, stud, socket = (x.tolist() for x in graph.mutual_best(set(best)))

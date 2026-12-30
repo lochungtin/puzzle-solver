@@ -2,12 +2,14 @@
 
 Solve a 108-piece, all-white jigsaw from photos, using only the shape of the pieces.
 
-**Status:** built and working. This branch, `gpu`, does the heavy work on an NVIDIA graphics card. The CPU version is on `main`. Both place all 108 pieces correctly, with every rotation recovered. This version takes 1.6 seconds instead of 4.3, and the gap grows with the size of the puzzle. See [Results](#7-results) and [Speed](#8-speed-against-the-cpu-version).
+**Status:** built and working. It runs on an NVIDIA graphics card if there is a usable one, and otherwise on the CPU. Both place all 108 pieces correctly, with every rotation recovered: in 1.6 seconds on the graphics card, and in 2.2 seconds on the CPU. See [Results](#7-results) and [Speed](#8-speed).
+
+This branch, `combined`, merges the branches `gpu` and `cpu-parallel`. The first CPU version, which took 4.2 seconds, is still on `main`.
 
 ```
 uv run python -m solver     # solve src/, write the answer to out/
 uv run python score.py      # compare the answer with key.csv
-uv run pytest               # run the tests
+uv run pytest               # run the tests, on both devices
 ```
 
 ## 1. Summary
@@ -23,22 +25,22 @@ The pipeline follows the original idea, with four changes that early tests point
 | DTW as the edge score | Align the two edges first, then score by closest-point distance. Large puzzles use DTW to pick the candidates. | DTW works after alignment (98.2% ranked first), but closest-point is slightly better (99.5%). DTW on angles alone fails (4 to 24%). |
 | DP and graphs to speed up matching | Kept for large puzzles, and used to assemble puzzles of any size | At 108 pieces, scoring every pair is already fast. The number of pairs grows with the square of the piece count, so it matters for larger puzzles. |
 
-### What is different from the CPU version
+### Graphics card or CPU
 
-| Step | CPU version | This version |
+The solver looks for a usable card when it starts. If there is none, it says why and uses the CPU. If the card fails halfway, it starts again on the CPU. `--device gpu` or `--device cpu` forces one of them.
+
+Both follow the same steps with the same formulas, so they give the same answers up to rounding. They differ in how they get through the heavy steps:
+
+| Step | On the graphics card | On the CPU |
 |---|---|---|
-| Outlines, corners, edges | one piece at a time, on one core | 32 photos at a time, while the next 32 are being read |
-| DTW search (large puzzles) | skips work with lower bounds and early stopping | runs DTW on every candidate, because the shortcuts would cost more than they save |
-| Beam search | keeps 200 partial grids | keeps 4,000, then 64,000 if needed |
-| Beam direction | rows along the long side | rows along the short side, which leaves fewer open edges to keep track of |
-| Scores for the beam | first tries with only the joints already scored | scores every possible joint first |
-| Order of assembly | grow, fill, beam, repair | the same, but filling is skipped at first if more than 40 pieces are left |
-| Growing and filling | on the CPU | unchanged, still on the CPU |
-| Repair | changes one ban at a time | compiled, and tries about 200 changes side by side on all CPU cores |
-| Pictures | drawn piece by piece | drawn on the GPU while the photos are there |
-| Writing PNG files | one core | all cores |
+| Outlines, corners, edges | 32 photos at a time | one photo on each core |
+| DTW search (large puzzles) | all pairs together | 32 sockets at a time on each core |
+| Closest-point scores | 400,000 pairs at a time | one pair on each core, 8 points at a time |
+| Beam search | keeps 4,000 partial grids, then 64,000 if needed | keeps 1,000, then 8,000 if needed |
+| Scores for the beam search and repair | every possible joint, scored beforehand | only the joints they ask for |
+| Pictures | drawn on the card while the photos are there | one piece on each core |
 
-The scoring formulas and settings are the same, so both versions give the same answers up to rounding.
+The rest is the same code for both, and runs on the CPU: reading photos in the background, growing, filling, repair, and writing the PNG files on all cores.
 
 ## 2. The data
 
@@ -78,8 +80,8 @@ image -> outline -> 4 corners -> 4 edges -> edge curves -> pair scores -> assemb
 
 1. Convert to grey and apply a light 3×3 blur.
 2. Trace the outline at grey level 45 with sub-pixel precision (marching squares). Keep the longest loop.
-   - Every pixel cell that the outline crosses gives one short segment, all found at once.
-   - To link them into loops, each segment repeatedly replaces "my next segment" with "my next segment's next". Each round doubles the reach, so 2,000 segments take 11 rounds.
+   - The CPU follows the line from one pixel cell to the next.
+   - The graphics card finds the short segments in all cells at once. To link them into loops, each segment repeatedly replaces "my next segment" with "my next segment's next". Each round doubles the reach, so 2,000 segments take 11 rounds.
 3. Resample to 1,200 evenly spaced points and smooth lightly (sigma 1.5 points).
 4. Make every outline run clockwise.
 
@@ -152,7 +154,7 @@ Only compare studs with sockets: 195 × 195 = 38,025 pairs. The score ignores wh
 Only pairs whose corner-to-corner lengths are within 10 px become candidates. That keeps 27% of pairs, and true partners differed by at most 6.2 px.
 
 - **Small puzzles** (up to 250,000 candidate pairs) score every candidate.
-- **Large puzzles** first use DTW to find the 32 nearest candidates for each edge, and only score those. DTW is the dynamic programming step. The CPU version avoids most DTW runs with lower bounds and early stopping. The GPU runs them all: 278,000 pairs take under a millisecond.
+- **Large puzzles** first use DTW to find the 32 nearest candidates for each edge, and only score those. DTW is the dynamic programming step. For 500 pieces it compares 277,000 pairs, which takes under a millisecond on the graphics card and about 0.05 s on the CPU. The first version skipped most of these runs with lower bounds and early stopping, but running them all side by side is quicker.
 
 The result is a sparse graph: edges of pieces are nodes, and scored joints are links.
 
@@ -205,13 +207,16 @@ Used when growing leaves at most 40 pieces. With more, the beam search is quicke
 
 Fill the grid row by row, keeping the cheapest partial grids at each step. Two partial grids that used the same pieces and show the same open edges have the same future, so only the cheaper one is kept (dynamic programming). A hash table finds these twins.
 
-Before it starts, every pair whose lengths differ by less than 20 px gets a score. Without this step, a true joint that matching left out can lead to a complete but wrong grid. That happened with one noisy copy of the real puzzle.
+The search may use every joint whose two lengths differ by less than 20 px, not only the ones that matching picked. Otherwise a true joint that matching left out can lead to a complete but wrong grid. That happened with one noisy copy of the real puzzle.
 
-The first pass keeps 4,000 partial grids. If it falls short, a second pass keeps 64,000.
+- The graphics card scores all those joints beforehand.
+- On the CPU, that would take longer than the search itself. So a joint is only scored once a partial grid needs it, and only if that grid could still be among the cheapest. That leaves out more than half of the joints for 500 pieces, and about 85% for 2,000.
+
+The first pass keeps 4,000 partial grids on the graphics card and 1,000 on the CPU. If it falls short, a second pass keeps 64,000 or 8,000. On seven rough 500-piece puzzles, the CPU's first pass solved three and its second pass the other four.
 
 **6d. Repair**
 
-Repair assembles the puzzle again and again, each time without some of the joints it doubts. One such attempt is 6a and 6b, as compiled code. It takes 0.5 to 3 ms for 108 pieces, and each CPU core works on an attempt of its own.
+Repair assembles the puzzle again and again, each time without some of the joints it doubts. One such attempt is 6a and 6b, as compiled code. It takes 0.5 to 3 ms for 108 pieces, and each CPU core works on an attempt of its own. This is the same with a graphics card, because an attempt is all decisions and look-ups, one after the other.
 
 1. The first attempt bans nothing, but filling now gets to try all the leftover pieces, however many there are.
 2. Each clash means one of the accepted joints linking two pieces is wrong. Trace those joints through the graph and count how many clashes each could explain. The joints that explain the most are the suspects.
@@ -246,28 +251,30 @@ A blank puzzle looks equally valid upside down, so the score accepts the solutio
 
 ```
 solver/
+  __main__.py   runs everything
   settings.py   every tunable number
-  gpu.py        compiles and launches the GPU code
-  cuda/         the GPU code
-    common.cu     shared helpers
-    outline.cu    stage 1
-    corners.cu    stages 2 to 4
-    match.cu      stage 5
-    beam.cu       stage 6c
-    picture.cu    stage 7
+  device.py     chooses the graphics card or the CPU
   load.py       read the photos in batches
-  shapes.py     stages 1 to 4
-  match.py      stage 5
+  shapes.py     what is known about each piece (stages 1 to 4)
+  match.py      which joints to score, and the graph of the good ones (stage 5)
   board.py      clusters on a grid and the rules for joining them
   assemble.py   stage 6, and the grid size
   repair.py     stage 6d, compiled
-  render.py     pictures
+  render.py     layout and labels of the pictures (stage 7)
   png.py        writes PNG files on all CPU cores
-  __main__.py   runs everything
+  gpu/          the heavy work on the graphics card
+    outlines.py, matching.py, beam.py, pictures.py
+    kernels.py    compiles and launches the GPU code
+    cuda/         the GPU code: common.cu, and one file per stage
+  cpu/          the heavy work on the CPU, compiled with Numba
+    outlines.py, matching.py, beam.py, pictures.py
+    cores.py      shares work out over the CPU cores
 score.py        compares an answer with key.csv
 tests/          includes a generator for made-up puzzles of any size
 out/            generated files
 ```
+
+`gpu/` and `cpu/` offer the same functions, so the shared code does not need to know which one it is using.
 
 Only `score.py` and the tests read `key.csv`.
 
@@ -276,6 +283,7 @@ Only `score.py` and the tests read `key.csv`.
 | Option | Use |
 |---|---|
 | `python -m solver FOLDER` | solve a different set of photos |
+| `--device gpu` or `cpu` | force one device. With `gpu`, the solver stops if the card cannot be used. |
 | `--size ROWS COLS` | give the grid size, if the counts cannot settle it |
 | `--threshold N` | change the grey level that separates piece from background |
 | `--search full` or `fast` | force scoring every candidate, or the DTW search |
@@ -284,18 +292,22 @@ Only `score.py` and the tests read `key.csv`.
 
 | Limit | Detail |
 |---|---|
-| Graphics card | Needs an NVIDIA card and the CUDA 12 toolkit (12.8 is installed here). Only one card is used, the first that CuPy lists: the RTX 4060 here. Without a card, use `main`. |
-| First run | The GPU code is compiled on the first run, and again after it is edited or the driver changes. That adds about 2 seconds once. The first puzzle that needs repair also compiles that step, which adds about 12 seconds once. |
-| Memory | 2,000 pieces need about 1.6 GB of graphics memory, and about 2.1 GB if the widest beam search runs. If memory runs out during the beam search, the solver carries on without it. |
+| Graphics card | Only NVIDIA cards are used, and they need the CUDA 12 toolkit (12.8 is installed here). With several cards, only the first is used. Photos over 4,096 px across are always handled on the CPU. |
+| Computers without a card | CuPy, the library for the card, is installed on every Windows and Linux computer. It takes about 250 MB and is not used without a card. |
+| First run | Code is compiled when it is first needed, which happens once per computer. That adds about 3 seconds for the graphics card and 12 for the CPU. The first puzzle that needs repair adds about 13 seconds, and the first beam search on the CPU about 5. |
+| After changing the code | The compiled beam search and repair contain code from `cpu/matching.py`. After a change to that file, delete the `__pycache__` folders, or the old code stays in use. |
+| Memory | 2,000 pieces need about 1.4 GB of graphics memory, and about 2.2 GB if the widest beam search runs. On the CPU, they need about 1.2 GB of main memory. |
 | Outline noise | See the noise results below. Failures start at about 2.5 times the current joint gap. |
 | "Solved" is not proof | It means every piece found a legal place. On a noisy puzzle, two similar pieces could still be swapped. Loose joints are drawn in red. |
 | Real photos at random angles | Untested. The turns were added in software, so the side wall still shows on the same sides of each piece. Re-photographing about 10 pieces at random angles would test it. |
 | Large puzzles | Tested only on made-up puzzles, whose studs may be easier or harder to tell apart than real ones. |
-| Slow cases | A piece that fits nowhere makes every step run. A 1,200-piece puzzle with one such piece took 6.8 s and got the other 1,199 pieces placed. On very noisy puzzles that cannot be solved, repair takes about 1 s for 108 pieces and 10 s for 500. |
+| Slow cases | A piece that fits nowhere makes every step run. A 1,200-piece puzzle with one such piece took 7 s on the graphics card and 30 s on the CPU. Both placed the other 1,199 pieces. On very noisy puzzles that cannot be solved, repair takes about 2 s for 108 pieces and 7 to 10 s for 500. |
 | Pixel distances | The settings assume pieces about 290 px across. Photos at another scale need resizing or new settings. |
 | Lint | Lint touching a piece becomes part of its outline. There is some on the stud of piece 054, which is why its joint with 042 is drawn in red. The joint is correct. |
 
 ## 7. Results
+
+The graphics card and the CPU solved the same puzzles in every check below.
 
 **The real puzzle:** 108 of 108 pieces in the right cell and rotation, and 195 of 195 joints correct. The typical joint gap is 0.86 px and the worst is 1.84 px.
 
@@ -313,7 +325,7 @@ Only `score.py` and the tests read `key.csv`.
 | 0.86 px (no added noise) | solved |
 | 1.1 px | 3 of 3 |
 | 1.5 px | 3 of 3 |
-| 1.8 px | 3 of 3 (the CPU version: 2 of 3, see 6c) |
+| 1.8 px | 3 of 3 (the version on `main`: 2 of 3, see 6c) |
 | 2.1 px | 2 of 3 (the other got 183 of 195 joints) |
 | 2.4 px | 0 of 3 |
 
@@ -328,66 +340,51 @@ Only `score.py` and the tests read `key.csv`.
 | 2,000 pieces | 0.9 px | solved by growing and filling |
 | 2,000 pieces | 1.1 px | solved by the beam search |
 
-Gap filling, the beam search and repair are each tested alone, with the other steps switched off, because the real puzzle does not need them. The GPU code is also checked against plain implementations that run on the CPU.
+Gap filling, the beam search and repair are each tested alone, with the other steps switched off, because the real puzzle does not need them. The compiled code for both devices is also checked against plain implementations, and the two devices against each other.
 
-## 8. Speed against the CPU version
+## 8. Speed
 
-Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads) and RTX 4060. Both versions got the same photos, one run at a time, with nothing else running. Times run from starting the command to its end, so they include starting Python, reading the photos and writing all the output files. They are medians of 3 to 5 runs for the GPU version and 1 to 5 for the CPU version.
+Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads) and RTX 4060. All versions got the same photos, one run at a time, with nothing else running. Times run from starting the command to its end, so they include starting Python, reading the photos and writing all the output files. They are medians of 2 to 5 runs, and of 1 to 5 for `main`.
 
-| Puzzle | CPU version | GPU version | Speed-up |
+| Puzzle | `main` | CPU | Graphics card |
 |---|---|---|---|
-| **This puzzle, 108 pieces** | 4.3 s | 1.6 s | **2.7×** |
-| Made-up, 500 pieces | 13.8 s | 2.2 s | **6.3×** |
-| Made-up, 1,200 pieces | 31.4 s | 3.3 s | **9.5×** |
-| Made-up, 2,000 pieces | 54.2 s | 4.6 s | **12×** |
+| **This puzzle, 108 pieces** | 4.2 s | 2.2 s (1.9×) | **1.6 s (2.7×)** |
+| Made-up, 500 pieces | 13.8 s | 3.8 s (3.6×) | **2.2 s (6.2×)** |
+| Made-up, 1,200 pieces | 31.4 s | 7.1 s (4.4×) | **3.3 s (9.6×)** |
+| Made-up, 2,000 pieces | 54.2 s | 11.2 s (4.9×) | **4.6 s (12×)** |
+| 500 pieces, needs the beam search | 168 s, only 398 placed | 6.8 s | **2.3 s** |
+| 2,000 pieces, needs the beam search | stopped after 300 s | 24.9 s | **6.4 s** |
 
-Every piece was placed correctly in all of these runs.
-
-Starting Python and the GPU library takes about 1.3 of the GPU version's seconds. Leaving start-up out, by solving several times in one process, this puzzle takes 0.19 s instead of 2.8 s (15×), and 500 pieces take 0.8 s instead of 12.1 s (16×).
+Every piece was placed correctly in all of these runs, except in the last two rows for `main`. Those two rows are mostly not about speed. `main` runs the beam search along the long side of the grid, which was a poor choice, because it leaves more open edges to keep track of.
 
 ### Where the time goes
 
-For the 2,000-piece puzzle:
+For the 2,000-piece puzzle that needs no beam search:
 
-| Step | CPU version | GPU version | Speed-up |
+| Step | `main` | CPU | Graphics card |
 |---|---|---|---|
-| Photos to edges, with reading the files | 23.2 s | 1.95 s | 12× |
-| Matching | 8.8 s | 0.07 s | 128× |
-| Assembly | 0.25 s | 0.11 s | 2× |
-| Pictures, with writing the files | 20.4 s | 0.96 s | 21× |
-| Start-up and exit | 1.5 s | 1.4 s | 1× |
+| Photos to edges, with reading the files | 23.2 s | 5.6 s | 2.0 s |
+| Matching | 8.8 s | 1.8 s | 0.1 s |
+| Assembly | 0.3 s | 0.1 s | 0.1 s |
+| Pictures, with writing the files | 20.4 s | 2.2 s | 1.0 s |
+| Start-up and exit | 1.5 s | 1.3 s | 1.4 s |
 
-### Puzzles that need the beam search
-
-These two are the same kind of puzzle, but growing gets stuck on them.
-
-| Puzzle | CPU version | CPU version, beam turned | GPU version |
-|---|---|---|---|
-| 500 pieces, rough outlines | 168 s, only 398 placed | 18.0 s, solved | 2.3 s, solved |
-| 2,000 pieces | stopped after 300 s | 68.3 s, solved | 6.0 s, solved |
-
-Most of the gap to the first column is not due to the graphics card. The CPU version fills the grid along its long side, which was a poor choice. The middle column is a test copy with only that changed. Compared with it, the GPU version is 8 to 11 times faster. `main` still has the old direction.
-
-The CPU figures here are single runs, and the 168 s leaves out about 1 s of start-up.
+Against `main`, the CPU gains from two things. The photo and picture steps now use every core. And the scoring loops are written so that each core works on 8 numbers at a time, which makes one score 6 times quicker.
 
 ### Puzzles that need repair
 
-Repair used to run in plain Python, as it still does in the CPU version. It is now compiled and runs on all CPU cores. For this test the beam search was switched off, because it usually solves these puzzles first.
+Repair used to run in plain Python, as it still does on `main`. It is now compiled and runs on all CPU cores. For the first row the beam search was switched off, because it usually solves these puzzles first.
 
 | Puzzle | Before | Now |
 |---|---|---|
-| 10 made-up puzzles, 108 pieces, very rough outlines | 4 solved, 0.2 to 14.5 s each | 9 solved, 0.04 to 1.8 s each |
-| 1,200 pieces, one that fits nowhere | 5.7 s | 1.3 s |
-| Real pieces with the most noise (2.4 px), 3 runs | 23 to 26 s, 49 to 93% of joints right | 1.1 s, 53 to 98% of joints right |
+| 10 made-up puzzles, 108 pieces, very rough outlines | 4 solved, 0.2 to 14.5 s each | 9 solved, 0.04 to 2.1 s each |
+| 1,200 pieces, one that fits nowhere | 5.7 s | 1.4 s |
+| Real pieces with the most noise (2.4 px), 3 runs | 23 to 26 s, 49 to 93% of joints right | 1.1 to 3.8 s, 51 to 98% of joints right |
 
 On 74 other puzzles that growing and filling could not finish, repair alone solved 70.
 
-### What else is not due to the graphics card
-
-- **Outlines:** the CPU version uses one core here. Spread over 6 processes, that step took 1.8 s instead of 4.9 s for 500 pieces, not counting the time to start the processes. The GPU version takes about 0.5 s, including reading the files.
-- **Writing PNG files:** this version compresses them on all cores. The CPU version could do the same.
-
 ### What limits it now
 
-- **This puzzle:** 1.3 of the 1.6 seconds are start-up. A faster graphics card would not help.
-- **Large puzzles:** the GPU mostly waits for the CPU to decode the photos. For 2,000 pieces, decoding alone takes 1.6 s.
+- **This puzzle:** 1.3 of the 1.6 seconds are start-up, so a faster graphics card would not help.
+- **Large puzzles on the graphics card:** it mostly waits for the CPU to decode the photos.
+- **Large puzzles on the CPU:** decoding and tracing the photos takes half of the time, and it already uses every core. If the beam search is needed, scoring joints takes the most.

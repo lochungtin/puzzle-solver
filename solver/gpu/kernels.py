@@ -6,7 +6,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
-from .settings import Settings
+from ..settings import Settings
 
 SOURCE = Path(__file__).parent / "cuda"
 FILES = ("common", "outline", "corners", "match", "beam", "picture")
@@ -42,8 +42,6 @@ class Kernels:
 
 def _plain(value):
     """Kernels take 4-byte numbers; CuPy would pass Python numbers as 8 bytes."""
-    if value is None:
-        return np.uint64(0)  # a null pointer
     if isinstance(value, (bool, int, np.integer)):
         return np.int32(value)
     if isinstance(value, (float, np.floating)):

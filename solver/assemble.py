@@ -4,19 +4,17 @@
            (Kruskal's spanning tree with geometric checks)
 2. fill:   if only a few pieces are left, place them into the gaps, judged against
            all neighbours at once
-3. beam:   otherwise, or if that falls short, refill the grid row by row on the GPU,
-           keeping the best partial grids at each step (dynamic programming)
+3. beam:   otherwise, or if that falls short, refill the grid row by row, keeping the
+           best partial grids at each step (dynamic programming)
 4. repair: if that also falls short, trace clashes back to the joint that best
            explains them, ban it and redo 1 and 2 (see repair.py)
 """
 
 from dataclasses import dataclass, field
 
-import cupy as cp
 import numpy as np
 
 from .board import STEP, Board, spin
-from .gpu import groups
 from .match import MatchGraph
 from .shapes import FLAT
 
@@ -206,100 +204,17 @@ def attempt(graph, dims, most=None):
 
 # ------------------------------------------------------------------------ beam
 
-# Layout of the argument shared by the kernels in beam.cu
-_POINTERS = (
-    "table kind rank offset first stop near border fits fit_start "
-    "cost0 key0 holes0 right0 below0 used0 cost1 key1 holes1 right1 below1 used1 "
-    "found_cost found_key found_state found_up found_slot table_key table_best "
-    "found_count state_count lowest highest cut histogram trail_parent trail_up"
-).split()
-_NUMBERS = "width cols words keep limit table_mask missing".split()
-_SHARED = np.dtype([(n, np.uint64) for n in _POINTERS] + [(n, np.int32) for n in _NUMBERS] + [("poor", np.float32)])
-BUCKETS = 4096  # as in beam.cu
-WAY_UP, WAY_RIGHT, WAY_DOWN, WAY_LEFT = 1, 2, 4, 8
-
 
 def beam(graph: MatchGraph, rows, cols, missing, width):
-    """Fill row by row on the GPU, keeping the `width` cheapest partial grids.
+    """Fill row by row, keeping the `width` cheapest partial grids.
 
     Two partial grids that used the same pieces and show the same open edges have
     the same future, so only the cheaper one is kept (dynamic programming). Shorter
     rows leave fewer open edges to keep track of, so give the longer side as `rows`.
     Returns {piece: (row, col, turn)} for the furthest grid reached.
     """
-    run = graph.run
-    flat = np.array(graph.kind).reshape(-1, 4) == FLAT
-    words = groups(len(flat), 32)
-    # border[e] has a bit for each direction that is flat when edge e faces up
-    border = sum(np.roll(flat, -d, axis=1) * way for d, way in enumerate((WAY_UP, WAY_RIGHT, WAY_DOWN, WAY_LEFT)))
-    border = border.ravel().astype(np.int32)
-    fits = np.argsort(border, kind="stable").astype(np.int32)
-    fit_start = np.searchsorted(border[fits], np.arange(17)).astype(np.int32)
-
-    keep, steps = graph.settings.keep, rows * cols
-    limit = width * (2 * keep + 1)
-    slots = 1 << int(np.ceil(np.log2(2 * limit)))
-    i32, u32, u64, f32 = np.int32, np.uint32, np.uint64, np.float32
-    arrays = {
-        "table": graph.table,
-        "kind": cp.asarray(graph.kind, i32),
-        "rank": cp.asarray(graph.rank, i32),
-        "offset": cp.asarray(graph.offset, i32),
-        "first": cp.asarray(graph.first, i32),
-        "stop": cp.asarray(graph.stop, i32),
-        "near": cp.asarray(graph.near, i32),
-        "border": cp.asarray(border),
-        "fits": cp.asarray(fits),
-        "fit_start": cp.asarray(fit_start),
-        "found_cost": cp.empty(limit, f32),
-        "found_key": cp.empty(limit, u64),
-        "found_state": cp.empty(limit, i32),
-        "found_up": cp.empty(limit, i32),
-        "found_slot": cp.empty(limit, i32),
-        "table_key": cp.zeros(slots, u64),
-        "table_best": cp.full(slots, 2**64 - 1, u64),
-        "found_count": cp.zeros(steps, u32),
-        "state_count": cp.zeros(steps + 1, u32),
-        "lowest": cp.full(steps, 2**32 - 1, u32),
-        "highest": cp.zeros(steps, u32),
-        "cut": cp.zeros(steps, u32),
-        "histogram": cp.zeros(BUCKETS, u32),
-        "trail_parent": cp.empty((steps, width), i32),
-        "trail_up": cp.empty((steps, width), i32),
-    }
-    for half in "01":
-        arrays |= {
-            "cost" + half: cp.zeros(width, f32),
-            "key" + half: cp.zeros(width, u64),
-            "holes" + half: cp.zeros(width, i32),
-            "right" + half: cp.full(width, -1, i32),
-            "below" + half: cp.full((width, cols), -1, i32),
-            "used" + half: cp.zeros((width, words), u32),
-        }
-    arrays["state_count"][0] = 1  # one empty grid to start from
-    shared = np.zeros((), _SHARED)
-    for name in _POINTERS:
-        shared[name] = arrays[name].data.ptr
-    for name, value in zip(_NUMBERS, (width, cols, words, keep, limit, slots - 1, missing)):
-        shared[name] = value
-    shared["poor"] = graph.poor
-    shared = shared[()]
-
-    for step in range(steps):
-        r, c = divmod(step, cols)
-        way = WAY_UP * (r == 0) + WAY_RIGHT * (c == cols - 1) + WAY_DOWN * (r == rows - 1) + WAY_LEFT * (c == 0)
-        run.beam_extend(groups(limit, 256), 256, shared, step, r, c, way)
-        # only an empty grid, or one with holes, can have a cell with no neighbours
-        if step == 0 or (missing and (r == 0 or c == 0)) or missing > 1:
-            choices = groups(fit_start[way + 1] - fit_start[way], 256)
-            run.beam_begin((width if step else 1) * choices, 256, shared, step, r, c, way)
-        run.beam_compare(groups(limit, 256), 256, shared, step)
-        run.beam_cut(1, 256, shared, step)
-        run.beam_keep(groups(limit, 256), 256, shared, step, c)
-    path = cp.zeros(steps + 1, i32)
-    run.beam_unwind(1, 32, shared, steps, path)
-    filled, *ups = path.get().tolist()
-    return {up // 4: (*divmod(k, cols), -up % 4) for k, up in enumerate(ups[:filled]) if up >= 0}
+    ups = graph.engine.beam(graph, rows, cols, missing, width)
+    return {up // 4: (*divmod(cell, cols), -up % 4) for cell, up in enumerate(ups) if up >= 0}
 
 
 # ----------------------------------------------------------------------- solve
@@ -378,19 +293,19 @@ def solve(graph: MatchGraph, size=None) -> Solution:
     spots = first.spots
     if len(spots) < count:
         # Matching leaves out the odd true joint. Without it, a wrong grid can look complete.
-        graph.score_everything()
-    for width in graph.settings.beam_widths:
+        graph.allow_all_joints()
+    for width in getattr(graph.settings, f"{graph.engine.NAME}_beam_widths"):
         if len(spots) == count:
             break
         try:
             found = beam(graph, cols, rows, missing, width)
-        except cp.cuda.memory.OutOfMemoryError:
+        except graph.engine.OutOfMemory:
             break  # only a wide beam on a puzzle of many thousands of pieces
         log["placed_by_beam"], log["beam_width"] = len(found), width
         if len(found) > len(spots):
             spots, method = found, "beam"
     if len(spots) < count:
-        from .repair import repair  # takes half a second to load, and few puzzles need it
+        from .repair import repair  # takes a while to load, and few puzzles need it
 
         best, log["repair_rounds"] = repair(graph, rows, cols)
         log["banned_joints"], log["placed_after_repair"] = len(best.banned), best.placed

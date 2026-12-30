@@ -140,12 +140,12 @@ KERNEL void warp_costs(const float2* studs, const float2* sockets, const int* of
 // ------------------------------------------------------------- best partners
 
 // The `keep` cheapest partners of every stud, or of every socket if by_socket is set,
-// cheapest first. One block per edge. `mark`, if given, is set to 1 for those pairs.
+// cheapest first. One block per edge.
 //
 // The cost of the last one kept is found first, one byte at a time: the bits of
 // positive floats sort like whole numbers.
 KERNEL void nearest(const float* cost, const int* offset, const int* first, const int* low, const int* high,
-                    int by_socket, int keep, float* near_cost, int* near_who, u8* mark)
+                    int by_socket, int keep, float* near_cost, int* near_who)
 {
     __shared__ int histogram[256], taken;
     __shared__ float kept[256];
@@ -178,10 +178,7 @@ KERNEL void nearest(const float* cost, const int* offset, const int* first, cons
             u32 bits = __float_as_uint(c);
             if (!(c < FAR) || (ties ? bits != last : bits >= last)) continue;
             int slot = atomicAdd(&taken, 1);
-            if (slot < keep) {
-                kept[slot] = c, who[slot] = j;
-                if (mark) mark[place(j)] = 1;
-            }
+            if (slot < keep) kept[slot] = c, who[slot] = j;
         }
         SYNC;
     }
@@ -195,12 +192,4 @@ KERNEL void nearest(const float* cost, const int* offset, const int* first, cons
         for (int b = 0; b < found; ++b) rank += kept[b] < kept[a] || (kept[b] == kept[a] && who[b] < who[a]);
         near_cost[row * keep + rank] = kept[a], near_who[row * keep + rank] = who[a];
     }
-}
-
-// Marks every pair within its stud's run. One warp per stud.
-KERNEL void mark_runs(const int* offset, const int* first, const int* low, const int* high, int rows, u8* mark)
-{
-    int s = blockIdx.x * (blockDim.x / 32) + warp();
-    if (s >= rows) return;
-    for (int k = low[s] + lane(); k < high[s]; k += 32) mark[offset[s] + k - first[s]] = 1;
 }

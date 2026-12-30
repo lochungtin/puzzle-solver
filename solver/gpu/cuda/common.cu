@@ -1,5 +1,5 @@
 // Shared helpers. The settings arrive as macros: OUTLINE, CURVE, REACH, WINDOW,
-// ROUNDS and BAND (see gpu.py).
+// ROUNDS and BAND (see kernels.py).
 
 #define KERNEL extern "C" __global__
 #define SYNC __syncthreads()
