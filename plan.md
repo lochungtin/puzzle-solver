@@ -9,6 +9,7 @@ This version merges a GPU solver and a faster CPU solver. The first CPU version,
 ```
 uv run python -m solver     # solve src/real/, write the answer to out/
 uv run python score.py      # compare the answer with key.csv
+uv run python -m web        # the same in the browser: load photos, crop, set the threshold, watch it solve
 uv run pytest               # run the tests, on both devices
 ```
 
@@ -275,6 +276,13 @@ solver/
   cpu/          the heavy work on the CPU, compiled with Numba
     outlines.py, matching.py, beam.py, pictures.py
     cores.py      shares work out over the CPU cores
+web/            the page in the browser, see section 9
+  __main__.py   starts the server
+  server.py     answers the page's requests
+  photos.py     the uploaded photos, and cropping
+  workbench.py  runs the solver for the page
+  replay.py     turns the solver's steps into moves of pieces
+  static/       the page itself: plain HTML, CSS and JavaScript
 score.py        compares an answer with key.csv
 generate.py     writes photos of a made-up puzzle to src/synth<pieces>/
 tests/          synthetic.py cuts the made-up puzzles
@@ -395,3 +403,37 @@ On 74 other puzzles that growing and filling could not finish, repair alone solv
 - **This puzzle:** 1.3 of the 1.6 seconds are start-up, so a faster graphics card would not help.
 - **Large puzzles on the graphics card:** it mostly waits for the CPU to decode the photos.
 - **Large puzzles on the CPU:** decoding and tracing the photos takes half of the time, and it already uses every core. If the beam search is needed, scoring joints takes the most.
+
+## 9. In the browser
+
+`uv run python -m web` starts a small server and opens the page. Everything stays on this computer: the server only answers to its own page, and the page loads nothing from the internet. Neither needs anything installed beyond what the solver uses.
+
+| Step | What it does |
+|---|---|
+| Photos | Takes PNG, JPEG, WebP, BMP or TIFF files, one by one, as a folder, or dropped on the page. The same file is only taken once. New photos replace the ones already loaded. |
+| Crop | Finds the piece in each photo: the largest light thing that does not touch the edge. If the pieces fill only a small part of the photos, it cuts them all to the same size. A frame can be dragged if it is in the wrong place. |
+| Threshold | Shows every outline as the slider moves, and says what is wrong with photos that cannot be read. "Find the best value" tries about 18 values and takes the one with the most mutual best matches (see stage 5), which needs no answer key. |
+| Solve | Runs the solver, then plays back how it got there. The result can be saved as a picture or a list. |
+
+**The replay.** The solver takes a fraction of a second for 108 pieces, so the page shows a recording. While it works, the solver tells the server about every join, and the server turns those into moves.
+
+- A cluster only knows how its own pieces lie, not where it belongs in the puzzle. The page shows it where most of its pieces end up, so clusters grow like islands and meet in the right place.
+- For the beam search, it shows how the winning grid was filled, not the thousands of others. For repair, it shows each attempt that was better than those before.
+
+**"Solved" can still be wrong** if the threshold is far off. At 140, the real puzzle comes out complete, but with only 50 of 108 pieces in the right place. So the page warns if fewer than 40% of the joints match. At 110 it also warns, although that answer is right.
+
+| Options | Use |
+|---|---|
+| `--port N` | listen on this port, instead of the first free one from 8000 |
+| `--device gpu` or `cpu` | as for the solver |
+| `--no-browser` | only print the address |
+
+**Speed** in Chrome, on the graphics card: the 108 original photos (1920×1080) load in 1.7 s, and a new threshold shows within 0.1 s. The 2,000 pieces in `src/synth2000/` load in 7 s. The first outlines take 5 s, a new threshold after that 1 s, and "Find the best value" 14 s. The replay usually runs at 60 pictures a second.
+
+**Limits**
+
+- The server holds one puzzle at a time, and forgets it when it stops.
+- It keeps up to 2 GB of decoded photos in memory. Beyond that, it reads them again for every new threshold.
+- Photos from an iPhone in HEIC format cannot be read.
+- The pieces must be lighter than the background.
+- `tests/test_web.py` tests the server. The page itself was checked by hand, in Chrome.
