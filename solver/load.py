@@ -1,4 +1,4 @@
-"""Read the piece photos and prepare them for matching."""
+"""Read the piece photos, a batch at a time."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,9 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .edges import Piece, make_piece
-from .outline import trace
-from .settings import Settings
+BATCH = 32  # photos in memory at a time, apart from those just read
 
 
 def read_image(path):
@@ -19,30 +17,31 @@ def read_image(path):
     return image
 
 
-def write_image(path, image):
-    ok, data = cv2.imencode(".png", image)
-    if not ok:
-        raise ValueError(f"could not encode {path}")
-    data.tofile(str(path))
+def read_batches(folder):
+    """(names, images) for the PNG files directly inside a folder, batch by batch.
 
-
-def load_images(folder):
-    """{name: image} for the PNG files directly inside a folder."""
+    Decoding starts at once and carries on in the background, while the batches before
+    are being worked on.
+    """
     paths = sorted(Path(folder).glob("*.png"))
     if not paths:
         raise FileNotFoundError(f"no PNG files in {folder}")
-    with ThreadPoolExecutor() as pool:
-        return dict(zip([p.stem for p in paths], pool.map(read_image, paths)))
+    pool = ThreadPoolExecutor()
+    jobs = [pool.submit(read_image, path) for path in paths]
+    pool.shutdown(wait=False)
+
+    def batches():
+        for at in range(0, len(paths), BATCH):
+            images = [job.result() for job in jobs[at : at + BATCH]]
+            jobs[at : at + BATCH] = [None] * len(images)  # let go of the memory
+            yield [path.stem for path in paths[at : at + BATCH]], images
+
+    return batches()
 
 
-def pieces_from_images(images, settings: Settings) -> list[Piece]:
-    pieces, problems = [], []
-    for name, image in images.items():
-        try:
-            outline = trace(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), settings)
-            pieces.append(make_piece(name, outline, settings))
-        except ValueError as error:
-            problems.append(f"{name}: {error}")
-    if problems:
-        raise ValueError("could not read some pieces:\n  " + "\n  ".join(problems))
-    return pieces
+def in_batches(images):
+    """The same for photos already in memory, given as {name: image}."""
+    names = list(images)
+    for at in range(0, len(names), BATCH):
+        batch = names[at : at + BATCH]
+        yield batch, [images[name] for name in batch]

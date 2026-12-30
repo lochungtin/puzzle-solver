@@ -7,12 +7,10 @@ dependencies = [
     "numba",
     "numpy",
     "opencv-python-headless",
-    "scikit-image",
-    "scipy",
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "scikit-image", "scipy"]
 
 [tool.uv]
 package = false

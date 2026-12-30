@@ -1,21 +1,22 @@
 import numpy as np
 import pytest
-from synthetic import make_puzzle
+from puzzles import make_puzzle
 
 from solver import kernels
-from solver.edges import SOCKET, STUD
 from solver.match import MatchGraph
 from solver.settings import Settings
+from solver.shapes import SOCKET, STUD
 
 
 @pytest.fixture(scope="module")
 def puzzle():
-    return make_puzzle(9, 12, seed=11, noise=0.8)
+    shapes, cells = make_puzzle(9, 12, seed=11, noise=0.8)
+    return shapes.edges, cells
 
 
-def true_joints(edges, truth, graph):
+def true_joints(edges, cells, graph):
     """The cheapest legal joint between each pair of true neighbours."""
-    where = {spot: p for p, spot in truth.items()}
+    where = {spot: p for p, spot in enumerate(cells)}
     found = []
     for (r, c), p in where.items():
         for near in ((r + 1, c), (r, c + 1)):
@@ -28,7 +29,7 @@ def true_joints(edges, truth, graph):
 
 
 def test_pruned_dtw_search_equals_checking_everything(puzzle):
-    _, edges, _ = puzzle
+    edges, _ = puzzle
     graph = MatchGraph(edges, Settings(keep=10), "full")
     studs, sockets = (np.where(edges.kind == k)[0] for k in (STUD, SOCKET))
     pruned, few = graph.nearest_by_dtw(studs, sockets)
@@ -38,7 +39,7 @@ def test_pruned_dtw_search_equals_checking_everything(puzzle):
 
 
 def test_dtw_gives_up_only_when_the_limit_is_passed(puzzle):
-    _, edges, _ = puzzle
+    edges, _ = puzzle
     a, b = edges.centred[0], edges.centred[1]
     total = kernels.dtw(a, b, 5, 1e18)
     assert kernels.dtw(a, b, 5, total * 1.001) == pytest.approx(total)
@@ -46,7 +47,7 @@ def test_dtw_gives_up_only_when_the_limit_is_passed(puzzle):
 
 
 def test_dtw_matches_a_plain_implementation(puzzle):
-    _, edges, _ = puzzle
+    edges, _ = puzzle
     p, q, band = edges.centred[2][::4], edges.centred[7][::4], 4
     n = len(p)
     table = np.full((n + 1, n + 1), np.inf)
@@ -59,10 +60,10 @@ def test_dtw_matches_a_plain_implementation(puzzle):
 
 
 def test_large_puzzle_search_keeps_the_true_joints(puzzle):
-    _, edges, truth = puzzle
+    edges, cells = puzzle
     full = MatchGraph(edges, Settings(), "full")
     fast = MatchGraph(edges, Settings(), "fast")
-    joints = true_joints(edges, truth, full)
+    joints = true_joints(edges, cells, full)
     kept = sum(joint in fast.cost for joint in joints)
     listed = sum(joint in full.cost for joint in joints)
     assert len(joints) == 195
@@ -71,7 +72,7 @@ def test_large_puzzle_search_keeps_the_true_joints(puzzle):
 
 
 def test_score_does_not_depend_on_rotation(puzzle):
-    _, edges, _ = puzzle
+    edges, _ = puzzle
     stud = int(np.where(edges.kind == STUD)[0][0])
     socket = int(np.where(edges.kind == SOCKET)[0][0])
     p, q = edges.centred[stud], edges.centred[socket]

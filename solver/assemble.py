@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .board import STEP, Board, spin
-from .edges import FLAT, STUD, grid_size
 from .match import MatchGraph
+from .shapes import FLAT, STUD
 
 SMALL_LEFTOVER = 40  # with this few pieces left, try them all in every gap
 SUSPECTS = 8  # joints compared before each ban
@@ -299,7 +299,8 @@ def beam(graph: MatchGraph, rows, cols, missing=0, thorough=True):
     """Fill row by row, keeping the cheapest partial grids.
 
     Two partial grids that used the same pieces and show the same open edges have
-    the same future, so only the cheaper one is kept (dynamic programming).
+    the same future, so only the cheaper one is kept (dynamic programming). Shorter
+    rows leave fewer open edges to keep track of, so give the longer side as `rows`.
 
     The quick version only uses joints that matching already scored. The thorough one
     scores others as needed, for the rare true joint that was not a candidate.
@@ -406,6 +407,28 @@ def _unwind(trail):
 # ----------------------------------------------------------------------- solve
 
 
+def grid_size(n_pieces, n_flat):
+    """(rows, cols, missing pieces) with rows <= cols, from the counts alone.
+
+    A complete grid has 2 * (rows + cols) flat edges. If the counts do not fit one,
+    the grid needing the fewest missing pieces is used.
+    """
+    best = None
+    for rows in range(1, n_pieces + 1):
+        if rows * rows > 4 * n_pieces + 4:
+            break
+        for cols in range(max(rows, -(-n_pieces // rows)), n_flat // 2 + 3):
+            missing = rows * cols - n_pieces
+            if best and missing >= best[2]:
+                break
+            absent = 2 * (rows + cols) - n_flat
+            if 0 <= absent <= 2 * missing:
+                best = (rows, cols, missing)
+    if best is None:
+        raise ValueError(f"{n_pieces} pieces with {n_flat} flat edges fit no rectangle")
+    return best
+
+
 def upright(cells, rows, cols):
     """Shift to (0, 0) and turn so that the grid is no taller than it is wide."""
     high = max(r for r, _, _ in cells.values()) - min(r for r, _, _ in cells.values()) + 1
@@ -457,9 +480,9 @@ def solve(graph: MatchGraph, size=None) -> Solution:
     method = "grow" if first.grown == count else "grow + fill"
     spots = first.spots
     if not first.complete:
-        found = beam(graph, *dims, thorough=False)
+        found = beam(graph, cols, rows, missing, thorough=False)
         if len(found) < count:
-            found = max(found, beam(graph, *dims), key=len)
+            found = max(found, beam(graph, cols, rows, missing), key=len)
         log["placed_by_beam"] = len(found)
         if len(found) > len(spots):
             spots, method = found, "beam"

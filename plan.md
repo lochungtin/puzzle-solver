@@ -2,7 +2,7 @@
 
 Solve a 108-piece, all-white jigsaw from photos, using only the shape of the pieces.
 
-**Status:** built and working. The solver places all 108 pieces correctly, with every rotation recovered, in about 4 seconds. See [Results](#7-results).
+**Status:** built and working. This branch, `cpu-parallel`, is the CPU version from `main` with the photo and picture steps spread over all CPU cores. It places all 108 pieces correctly, with every rotation recovered, in 2.4 seconds instead of 4.2. See [Results](#7-results) and [Speed](#8-speed-against-main).
 
 ```
 uv run python -m solver     # solve src/, write the answer to out/
@@ -22,6 +22,18 @@ The pipeline follows the original idea, with four changes that early tests point
 | Automatic (Otsu) threshold | Use a fixed threshold of about 45 | Otsu picks about 112, close to the grey of the pieces' side wall, so the outline jumps between two edges. This was the largest source of error. |
 | DTW as the edge score | Align the two edges first, then score by closest-point distance. Large puzzles use DTW to pick the candidates. | DTW works after alignment (98.2% ranked first), but closest-point is slightly better (99.5%). DTW on angles alone fails (4 to 24%). |
 | DP and graphs to speed up matching | Kept for large puzzles, and used to assemble puzzles of any size | At 108 pieces, scoring every pair is already fast. The number of pairs grows with the square of the piece count, so it matters for larger puzzles. |
+
+### What is different from `main`
+
+| Step | `main` | This branch |
+|---|---|---|
+| Reading photos | all of them first | in the background, while the ones before are worked on |
+| Outlines, corners, edges | one piece at a time, on one core | compiled, one photo on each core |
+| Pictures | drawn piece by piece, on one core | one piece on each core |
+| Writing PNG files | one core | all cores |
+| Beam direction | rows along the long side | rows along the short side, which leaves fewer open edges to keep track of |
+
+Matching already used all cores. Growing, filling and repair are unchanged and use one core.
 
 ## 2. The data
 
@@ -60,7 +72,7 @@ image -> outline -> 4 corners -> 4 edges -> edge curves -> pair scores -> assemb
 ### Stage 1: Outline
 
 1. Convert to grey and apply a light 3×3 blur.
-2. Trace the outline at grey level 45 with sub-pixel precision (`skimage.measure.find_contours`). Keep the longest contour.
+2. Trace the outline at grey level 45 with sub-pixel precision (marching squares). Keep the longest loop.
 3. Resample to 1,200 evenly spaced points and smooth lightly (sigma 1.5 points).
 4. Make every outline run clockwise.
 
@@ -185,7 +197,7 @@ This is Kruskal's spanning tree algorithm with geometric checks added.
 
 **6c. Beam search**
 
-Fill the grid row by row, keeping the 200 cheapest partial grids at each step. Two partial grids that used the same pieces and show the same open edges have the same future, so only the cheaper one is kept (dynamic programming). A quick pass uses only the joints already scored. If that falls short, a thorough pass scores others as needed.
+Fill the grid row by row, along its short side, keeping the 200 cheapest partial grids at each step. Two partial grids that used the same pieces and show the same open edges have the same future, so only the cheaper one is kept (dynamic programming). A quick pass uses only the joints already scored. If that falls short, a thorough pass scores others as needed.
 
 **6d. Repair**
 
@@ -218,15 +230,15 @@ A blank puzzle looks equally valid upside down, so the score accepts the solutio
 ```
 solver/
   settings.py   every tunable number
-  load.py       read the images
-  outline.py    stage 1
-  corners.py    stage 2
-  edges.py      stages 3 and 4, and the grid size
+  cores.py      shares work out over the CPU cores
+  load.py       read the photos in batches
+  shapes.py     stages 1 to 4, compiled
   kernels.py    compiled inner loops for stage 5
   match.py      stage 5
   board.py      clusters on a grid and the rules for joining them
-  assemble.py   stage 6
+  assemble.py   stage 6, and the grid size
   render.py     pictures
+  png.py        writes PNG files on all CPU cores
   __main__.py   runs everything
 score.py        compares an answer with key.csv
 tests/          includes a generator for made-up puzzles of any size
@@ -248,6 +260,7 @@ Only `score.py` and the tests read `key.csv`.
 
 | Limit | Detail |
 |---|---|
+| First run | The compiled code is built on the first run, and again after it is edited. That adds about 15 seconds once. |
 | Outline noise | See the noise results below. Failures start at about 2.5 times the current joint gap. |
 | Real photos at random angles | Untested. The turns were added in software, so the side wall still shows on the same sides of each piece. Re-photographing about 10 pieces at random angles would test it. |
 | Large puzzles | Tested only on made-up puzzles, whose studs may be easier or harder to tell apart than real ones. |
@@ -287,4 +300,23 @@ Only `score.py` and the tests read `key.csv`.
 | 1,200 pieces | 0.55 px | solved |
 | 2,000 pieces | 1.0 px | solved, with 8 s of matching and 0.1 s of assembly |
 
-Gap filling, the beam search and repair are each tested alone, with the other steps switched off, because the real puzzle does not need them. In the repair test, 4 false joints are planted and repair bans exactly those 4.
+The noise table and the table above were measured on `main`.
+
+Gap filling, the beam search and repair are each tested alone, with the other steps switched off, because the real puzzle does not need them. In the repair tests, 6 or 8 false joints are planted, and repair bans nothing but those. The compiled outline code is checked against OpenCV, scikit-image and NumPy.
+
+## 8. Speed against `main`
+
+Measured on this computer: Ryzen 5 3600 (6 cores, 12 threads). Both versions got the same photos, one run at a time, with nothing else running. Times run from starting the command to its end. They are medians of 1 to 5 runs.
+
+| Puzzle | Typical gap | `main` | This branch | Speed-up |
+|---|---|---|---|---|
+| **This puzzle, 108 pieces** | 0.86 px | 4.2 s | 2.4 s | **1.7×** |
+| Made-up, 500 pieces | 1.1 px | 13.8 s | 5.2 s | **2.7×** |
+| Made-up, 1,200 pieces | 1.1 px | 31.4 s | 10.5 s | **3.0×** |
+| Made-up, 2,000 pieces | 0.9 px | 54.2 s | 17.8 s | **3.0×** |
+| Made-up, 500 pieces, needs the beam search | 1.8 px | 168 s, only 398 placed | 9.0 s, solved | |
+| Made-up, 2,000 pieces, needs the beam search | 1.1 px | stopped after 300 s | 32.3 s, solved | |
+
+Every piece was placed correctly in all of this branch's runs. In the last two rows, most of the gain comes from turning the beam search.
+
+What is left for 2,000 pieces: 8.1 s of matching, 5.6 s for the photos, most of it decoding PNG files, and 2.5 s for the pictures. All of these already use every core.

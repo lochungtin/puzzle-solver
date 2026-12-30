@@ -3,100 +3,186 @@
 import cv2
 import numpy as np
 
+from .cores import on_every_core
+
+TILE = 157  # pixels across one photo on the piece sheet
+GAP = 3  # between tiles
+BLANK = 30  # grey of the empty table
+SWEEPS = 60
 SIDE_COLOURS = ((60, 60, 255), (60, 200, 60), (255, 120, 40), (0, 200, 255))
 
 
-def piece_sheet(pieces, images, tile=160, across=12):
+class Gallery:
+    """Small pictures of each piece, made while its photo is at hand."""
+
+    def __init__(self):
+        self.names = []
+        self.tiles = []  # for the piece sheet
+        self.cutouts = []  # for the solution: (half-size cutout, its place in the photo)
+
+    def add(self, images, shapes):
+        self.names += shapes.names
+        self.tiles += on_every_core(_draw_tile, images, shapes.outline, shapes.corner)
+        self.cutouts += on_every_core(_cut_out, images, shapes.outline)
+
+
+def _draw_tile(image, outline, corner):
+    """The photo with its four sides coloured and its corners marked, made small."""
+    view, path = image.copy(), np.round(outline).astype(np.int32)
+    for a, b, colour in zip(corner, np.roll(corner, -1), SIDE_COLOURS):
+        side = path[np.arange(a, a + (b - a) % len(path) + 1) % len(path)]
+        cv2.polylines(view, [side], False, colour, 7)
+    for x, y in outline[corner]:
+        cv2.circle(view, (round(x), round(y)), 12, (255, 0, 255), -1)
+    return cv2.resize(view, (TILE, TILE), interpolation=cv2.INTER_AREA)
+
+
+def _cut_out(image, outline):
+    """(cutout, origin): the piece at half size on a transparent ground. Pixels hold
+    blue, green and red, each times the share of the pixel that is covered, then the share."""
+    origin = np.maximum(np.floor(outline.min(0)).astype(int) - 2, 0)
+    room = np.array(image.shape[1::-1]) - origin
+    wide, tall = np.minimum(np.ceil(outline.max(0) - origin).astype(int) + 3, room) // 2 * 2
+    crop = image[origin[1] : origin[1] + tall, origin[0] : origin[0] + wide]
+    # drawn at twice the size of the photo, so that the rim comes out smooth
+    mask, points = np.zeros((2 * tall, 2 * wide), np.uint8), 2 * (outline - origin) + 0.5
+    cv2.fillPoly(mask, [np.round(points * 256).astype(np.int32)], 255, cv2.LINE_8, 8)
+    colour, cover = (cv2.resize(x, (wide // 2, tall // 2), interpolation=cv2.INTER_AREA) for x in (crop, mask))
+    cutout = np.zeros((tall // 2 + 2, wide // 2 + 2, 4), np.uint8)  # with an empty margin
+    cutout[1:-1, 1:-1, :3] = (colour.astype(np.uint16) * cover[..., None] + 127) // 255
+    cutout[1:-1, 1:-1, 3] = cover
+    return cutout, origin - 2
+
+
+def write_name(image, name, x, y, size, colour):
+    cv2.putText(image, name, (x, y), cv2.FONT_HERSHEY_SIMPLEX, size, colour, 1, cv2.LINE_AA)
+
+
+def piece_sheet(gallery, across=12):
     """Every photo with its four sides coloured and corners marked."""
-    down = -(-len(pieces) // across)
-    sheet = np.zeros((down * tile, across * tile, 3), np.uint8)
-    for i, piece in enumerate(pieces):
-        view = images[piece.name].copy()
-        for side, colour in zip(piece.sides, SIDE_COLOURS):
-            cv2.polylines(view, [np.round(side).astype(np.int32)], False, colour, 7)
-        for x, y in piece.corners:
-            cv2.circle(view, (round(x), round(y)), 12, (255, 0, 255), -1)
-        small = cv2.resize(view, (tile - 3, tile - 3), interpolation=cv2.INTER_AREA)
-        cv2.putText(small, piece.name, (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+    pitch = TILE + GAP
+    sheet = np.zeros((-(-len(gallery.tiles) // across) * pitch, across * pitch, 3), np.uint8)
+    for i, (name, tile) in enumerate(zip(gallery.names, gallery.tiles)):
         r, c = divmod(i, across)
-        sheet[r * tile : r * tile + tile - 3, c * tile : c * tile + tile - 3] = small
+        sheet[r * pitch : r * pitch + TILE, c * pitch : c * pitch + TILE] = tile
+        write_name(sheet, name, c * pitch + 4, r * pitch + 14, 0.42, (255, 255, 255))
     return sheet
 
 
-def _fit(points, target):
-    """Angle and shift that best move points onto target."""
-    pm, tm = points.mean(0), target.mean(0)
-    p, t = points - pm, target - tm
-    angle = np.arctan2((p[:, 0] * t[:, 1] - p[:, 1] * t[:, 0]).sum(), (p * t).sum())
-    return angle, tm - _rot(angle) @ pm
+def lay_out(solution, shapes):
+    """(pieces, spots, poses): the exact place of every piece that was placed, in photo
+    pixels. A pose is the cosine and sine of the turn, then the shift.
+
+    Pieces are placed corner to corner across the grid. Then they are refitted to their
+    neighbours again and again, the two colours of a chessboard taking turns, so that the
+    fitting error is shared evenly.
+    """
+    piece = np.array(sorted(solution.spots, key=solution.spots.get))
+    spot = np.array([solution.spots[p] for p in piece.tolist()])
+    row_of = np.full(len(shapes), -1)
+    row_of[piece] = np.arange(len(piece))
+    # one column per direction; -1 where a piece has no neighbour
+    mine, other = np.full((2, len(piece), 4), -1)
+    if solution.joints:
+        a, b = np.array([joint[:2] for joint in solution.joints]).T
+        for x, y in ((a, b), (b, a)):
+            row = row_of[x // 4]
+            facing = (x + spot[row, 2]) % 4
+            mine[row, facing], other[row, facing] = x, y
+    following = np.where(other >= 0, row_of[other // 4], -1)
+
+    # What a fit needs to know about a joint: the mean of both curves and how the two line
+    # up. With these, a fit costs the same however many points the curves have.
+    curve, centred = shapes.edges.curve, shapes.edges.centred
+    ours, theirs = curve[mine].mean(2), curve[other].mean(2)
+    line = _line_up(centred[mine], centred[other]).mean(2)
+
+    # first guess: the centre of each piece in the middle of its cell
+    angle = np.pi / 2 * spot[:, 2]
+    turn = np.stack([np.cos(angle), np.sin(angle)], 1)
+    pitch = float(shapes.edges.length.mean())
+    pose = np.c_[turn, spot[:, 1::-1] * pitch - _turned(turn, shapes.outline[piece].mean(1))]
+
+    def refit(rows, directions):
+        """The poses that best join these pieces to their neighbours in some directions."""
+        pick = np.ix_(rows, directions)
+        use = (following[pick] >= 0)[..., None]
+        near = pose[following[pick]]
+        goal = _turned(near[..., :2], theirs[pick]) + near[..., 2:]
+        lined = _turned(near[..., :2], line[pick]) + _line_up(ours[pick], goal)
+        count = use.sum(1)
+        a, b = ((x * use).sum(1) / count for x in (ours[pick], goal))
+        total = (lined * use).sum(1) - count * _line_up(a, b)
+        turn = total / np.maximum(np.hypot(total[:, 0], total[:, 1]), 1e-9)[:, None]
+        pose[rows] = np.c_[turn, b - _turned(turn, a)]
+
+    diagonal, joined = spot[:, 0] + spot[:, 1], following >= 0
+    for d in range(1, diagonal.max() + 1):
+        refit(np.nonzero((diagonal == d) & joined[:, [0, 3]].any(1))[0], [0, 3])  # up and left
+    colours = [np.nonzero((diagonal % 2 == k) & joined.any(1))[0] for k in (0, 1)]
+    for _ in range(SWEEPS):
+        for rows in colours:
+            refit(rows, [0, 1, 2, 3])
+    return piece, spot, pose
 
 
-def _rot(angle):
-    c, s = np.cos(angle), np.sin(angle)
-    return np.array([[c, -s], [s, c]])
+def _turned(turn, points):
+    c, s = turn[..., 0], turn[..., 1]
+    return np.stack([c * points[..., 0] - s * points[..., 1], s * points[..., 0] + c * points[..., 1]], -1)
 
 
-def lay_out(solution, edges, sweeps=60):
-    """{piece: (angle, shift)}: real positions, with fitting error shared evenly."""
-    near = {p: [] for p in solution.spots}
-    for a, b, _ in solution.joints:
-        near[a // 4].append((a, b))
-        near[b // 4].append((b, a))
-    curve = edges.curve[:, ::4]
-    pose = {}
-    pitch = float(edges.length.mean())
-    for root, (r, c, t) in sorted(solution.spots.items(), key=lambda kv: kv[1]):
-        if root in pose:
-            continue
-        pose[root] = (np.pi / 2 * t, np.array([c * pitch, r * pitch]))
-        queue = [root]
-        for p in queue:
-            for mine, theirs in near[p]:
-                q = theirs // 4
-                if q not in pose:
-                    angle, shift = pose[p]
-                    pose[q] = _fit(curve[theirs], curve[mine] @ _rot(angle).T + shift)
-                    queue.append(q)
-    for _ in range(sweeps):
-        for p, links in near.items():
-            if links:
-                own = np.concatenate([curve[mine] for mine, _ in links])
-                goal = np.concatenate(
-                    [curve[t] @ _rot(pose[t // 4][0]).T + pose[t // 4][1] for _, t in links]
-                )
-                pose[p] = _fit(own, goal)
-    return pose
+def _line_up(p, q):
+    """The dot and the cross product of p and q, which give the turn from one to the other."""
+    return np.stack([(p * q).sum(-1), p[..., 0] * q[..., 1] - p[..., 1] * q[..., 0]], -1)
 
 
-def solution_picture(solution, pieces, images, edges, poor, scale=0.4, margin=40):
+def solution_picture(solution, shapes, gallery, poor, scale=0.4, margin=40):
     """The photos laid out as solved. Joints costing more than `poor` are red."""
-    pose = lay_out(solution, edges)
+    piece, spot, pose = lay_out(solution, shapes)
     # level the whole puzzle: average lean of the pieces' own squared-up axes
-    lean = [a - np.pi / 2 * solution.spots[p][2] + np.radians(pieces[p].tilt) for p, (a, _) in pose.items()]
-    level = _rot(-float(np.angle(np.exp(1j * np.array(lean)).mean())))
-    place = {p: (level @ _rot(a) * scale, level @ s * scale) for p, (a, s) in pose.items()}
-    shapes = {p: pieces[p].outline @ m.T + s for p, (m, s) in place.items()}
-    low = np.min([s.min(0) for s in shapes.values()], axis=0) - margin
-    high = np.max([s.max(0) for s in shapes.values()], axis=0) + margin
-    wide, tall = np.ceil(high - low).astype(int)
-    canvas = np.full((tall, wide, 3), 30, np.uint8)
-    for p, (m, s) in place.items():
-        shape = shapes[p] - low
-        x0, y0 = np.floor(shape.min(0)).astype(int) - 2
-        x1, y1 = np.ceil(shape.max(0)).astype(int) + 3
-        spot = canvas[y0:y1, x0:x1]
-        matrix = np.c_[m, s - low - (x0, y0)]
-        photo = cv2.warpAffine(images[pieces[p].name], matrix, (x1 - x0, y1 - y0), flags=cv2.INTER_AREA)
-        mask = np.zeros(spot.shape[:2], np.uint8)
-        cv2.fillPoly(mask, [np.round((shape - (x0, y0)) * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)
-        blend = mask[..., None] / 255.0
-        spot[:] = (photo * blend + spot * (1 - blend)).astype(np.uint8)
-    for p, (m, s) in place.items():
-        x, y = pieces[p].corners.mean(0) @ m.T + s - low
-        cv2.putText(canvas, pieces[p].name, (int(x) - 16, int(y) + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (150, 60, 20), 1, cv2.LINE_AA)
+    lean = np.arctan2(pose[:, 1], pose[:, 0]) - np.pi / 2 * spot[:, 2] + np.radians(shapes.tilt[piece])
+    level = -np.angle(np.exp(1j * lean).mean())
+    level = np.array([np.cos(level), np.sin(level)])
+    pose = np.c_[_turned(level, pose[:, :2]), _turned(level, pose[:, 2:])]
+
+    outline = _turned(pose[:, None, :2], shapes.outline[piece]) + pose[:, None, 2:]
+    low, high = outline.min(1), outline.max(1)
+    start = low.min(0) - margin / scale
+    pose[:, 2:] -= start
+    low, high = (low - start) * scale, (high - start) * scale
+    wide, tall = np.ceil(high.max(0) + margin).astype(int).tolist()
+
+    def turned_cutout(p, at, low, high):
+        cutout, origin = gallery.cutouts[p]
+        left, top = corner = np.floor(low).astype(int) - 1
+        size = np.ceil(high).astype(int) + 2 - corner
+        c, s = 2 * scale * at[:2]
+        shift = scale * (_turned(at[:2], origin + 0.5) + at[2:]) - corner
+        matrix = np.array([[c, -s, shift[0]], [s, c, shift[1]]])
+        return left, top, cv2.warpAffine(cutout, matrix, size.tolist(), flags=cv2.INTER_LINEAR)
+
+    # Colours and covered shares are added up, so the order does not matter and neighbours
+    # blend without a seam.
+    canvas = np.zeros((tall, wide, 4), np.uint16)
+    for left, top, cutout in on_every_core(turned_cutout, piece.tolist(), pose, low, high):
+        canvas[top : top + cutout.shape[0], left : left + cutout.shape[1]] += cutout
+    picture = np.empty((tall, wide, 3), np.uint8)
+
+    def finish(rows):
+        part = canvas[rows].astype(np.float32)
+        cover = part[..., 3:] / 255
+        picture[rows] = part[..., :3] / np.maximum(cover, 1) + BLANK * np.maximum(1 - cover, 0) + 0.5
+
+    on_every_core(finish, [slice(top, top + 64) for top in range(0, tall, 64)])
+
+    middle = np.take_along_axis(shapes.outline[piece], shapes.corner[piece][:, :, None], 1).mean(1)
+    middle = (_turned(pose[:, :2], middle) + pose[:, 2:]) * scale
+    for p, (x, y) in zip(piece.tolist(), middle.astype(int).tolist()):
+        write_name(picture, shapes.names[p], x - 16, y + 5, 0.5, (150, 60, 20))
+    row_of = dict(zip(piece.tolist(), range(len(piece))))
     for a, _, cost in solution.joints:
         if cost > poor:
-            m, s = place[a // 4]
-            line = np.round((edges.curve[a] @ m.T + s - low) * 16).astype(np.int32)
-            cv2.polylines(canvas, [line], False, (0, 0, 255), 3, cv2.LINE_AA, 4)
-    return canvas
+            at = pose[row_of[a // 4]]
+            line = (_turned(at[:2], shapes.edges.curve[a]) + at[2:]) * scale
+            cv2.polylines(picture, [np.round(line * 16).astype(np.int32)], False, (0, 0, 255), 3, cv2.LINE_AA, 4)
+    return picture

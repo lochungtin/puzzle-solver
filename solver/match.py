@@ -8,8 +8,8 @@ a fixed number of pairs per edge.
 import numpy as np
 
 from . import kernels
-from .edges import SOCKET, STUD, Edges
 from .settings import Settings
+from .shapes import SOCKET, STUD, Edges
 
 
 class MatchGraph:
