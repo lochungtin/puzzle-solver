@@ -4,8 +4,6 @@ Directions are 0 up, 1 right, 2 down, 3 left. A piece with turn t has been rotat
 t quarter turns clockwise, so its side s faces direction (s + t) % 4.
 """
 
-from collections import Counter, deque
-
 from .match import MatchGraph
 from .shapes import FLAT
 
@@ -44,8 +42,7 @@ class Board:
         self.kind = graph.kind
         self.spot = [(0, 0, 0)] * self.count  # row, col, turn within the cluster
         self.group = []
-        self.links = [{} for _ in range(self.count)]  # accepted joints, as a forest
-        self.conflicts = []  # stretches of the forest that hold at least one mistake
+        self.conflicts = []  # pairs of pieces with a wrong joint somewhere between them
         for p in range(self.count):
             cluster = Cluster()
             self.group.append(cluster)
@@ -176,8 +173,8 @@ class Board:
     def try_join(self, a, b, accept=lambda costs: True):
         """Join two edges, moving the smaller cluster. Returns True if joined.
 
-        A clash is recorded so repair can trace it. `accept` can still turn down a
-        legal joint, which is not a clash.
+        Clashes are recorded. `accept` can still turn down a legal joint, which is not
+        a clash.
         """
         pa, pb = a // 4, b // 4
         if self.group[pa] is self.group[pb]:
@@ -199,14 +196,11 @@ class Board:
         if not accept(costs):
             return False
         self._add(self.group[pa], moves)
-        self.links[pa][pb] = (a, b)
-        self.links[pb][pa] = (a, b)
         return True
 
     def dissolve(self, cluster):
         """Break a cluster back into single pieces."""
         for p in list(cluster.cells.values()):
-            self.links[p] = {}
             single = Cluster()
             self._add(single, [(p, 0, 0, 0)])
 
@@ -214,35 +208,6 @@ class Board:
 
     def largest(self):
         return max({id(g): g for g in self.group}.values(), key=lambda g: len(g.cells))
-
-    def _path(self, start, goal):
-        """Accepted joints between two pieces, or [] if they are not linked."""
-        if start == goal:
-            return []
-        came = {start: None}
-        queue = deque([start])
-        while queue:
-            p = queue.popleft()
-            for q in self.links[p]:
-                if q not in came:
-                    came[q] = p
-                    if q == goal:
-                        path = []
-                        while came[q] is not None:
-                            path.append(self.links[q][came[q]])
-                            q = came[q]
-                        return path
-                    queue.append(q)
-        return []
-
-    def votes(self):
-        """How many clashes each accepted joint could explain."""
-        tally = Counter()
-        for stretches in self.conflicts:
-            for start, goal in stretches:
-                for a, b in self._path(start, goal):
-                    tally[min(a, b), max(a, b)] += 1
-        return tally
 
     def joints(self, cluster):
         """[(edge, edge, cost)] for every pair of touching sides in a cluster."""

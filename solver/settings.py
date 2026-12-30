@@ -31,5 +31,8 @@ class Settings:
     use_squares: bool = True  # trust joints that close a 2x2 square before others
     min_confidence: float = 1.1  # a joint backed by one edge only needs at least this
     poor_factor: float = 3.0  # a joint this many times the typical cost is refused
-    repair_tries: int = 20
+    small_leftover: int = 40  # with this few pieces left, try them all in every gap
+    repair_tries: int = 24  # joints of one attempt to doubt, one at a time
+    repair_width: int = 8  # attempts to go on from in each round
+    repair_patience: int = 2  # give up after this many rounds without progress
     beam_widths: tuple = (4_000, 64_000)  # partial grids kept; the next is tried if one falls short

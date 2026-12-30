@@ -33,7 +33,8 @@ The pipeline follows the original idea, with four changes that early tests point
 | Beam direction | rows along the long side | rows along the short side, which leaves fewer open edges to keep track of |
 | Scores for the beam | first tries with only the joints already scored | scores every possible joint first |
 | Order of assembly | grow, fill, beam, repair | the same, but filling is skipped at first if more than 40 pieces are left |
-| Growing, filling, repair | on the CPU | unchanged, still on the CPU |
+| Growing and filling | on the CPU | unchanged, still on the CPU |
+| Repair | changes one ban at a time | compiled, and tries about 200 changes side by side on all CPU cores |
 | Pictures | drawn piece by piece | drawn on the GPU while the photos are there |
 | Writing PNG files | one core | all cores |
 
@@ -210,11 +211,16 @@ The first pass keeps 4,000 partial grids. If it falls short, a second pass keeps
 
 **6d. Repair**
 
-Gap filling first gets to try all the leftover pieces, however many there are. Then:
+Repair assembles the puzzle again and again, each time without some of the joints it doubts. One such attempt is 6a and 6b, as compiled code. It takes 0.5 to 3 ms for 108 pieces, and each CPU core works on an attempt of its own.
 
-1. Each clash means one of the accepted joints linking two pieces is wrong. Trace those joints through the graph and count how many clashes each could explain.
-2. Try banning each of the 8 most suspect joints, and keep the ban that clears the most clashes. Repeat until none helps.
-3. Redo 6a and 6b. If pieces are still left over, lift bans or add new ones, one at a time, keeping only changes that help. Stop after 20 failures in a row (fewer on large puzzles).
+1. The first attempt bans nothing, but filling now gets to try all the leftover pieces, however many there are.
+2. Each clash means one of the accepted joints linking two pieces is wrong. Trace those joints through the graph and count how many clashes each could explain. The joints that explain the most are the suspects.
+3. Ban each of the 24 most suspect joints in an attempt of its own, growing only. Keep the ban that clears the most clashes. Repeat until none helps.
+4. Fill the gaps. If pieces are still left over, take the 8 best attempts and change their bans: lift one, or add one of the 24 joints they suspect most. That makes about 200 new attempts. Repeat, and stop after 2 rounds without progress.
+
+The best attempt is the one whose joints fit best in total. That is a better guide than the number of pieces placed: in all 7 unsolved puzzles checked, the true layout had the highest total.
+
+A ban only steers how the puzzle comes together. Once no other piece fits, the last gaps are filled without the bans. A ban sometimes catches a true joint, and would then keep its piece out.
 
 The original plan had repair before the beam search. They were swapped because the beam search is quick and often finishes the job.
 
@@ -254,6 +260,7 @@ solver/
   match.py      stage 5
   board.py      clusters on a grid and the rules for joining them
   assemble.py   stage 6, and the grid size
+  repair.py     stage 6d, compiled
   render.py     pictures
   png.py        writes PNG files on all CPU cores
   __main__.py   runs everything
@@ -278,13 +285,13 @@ Only `score.py` and the tests read `key.csv`.
 | Limit | Detail |
 |---|---|
 | Graphics card | Needs an NVIDIA card and the CUDA 12 toolkit (12.8 is installed here). Only one card is used, the first that CuPy lists: the RTX 4060 here. Without a card, use `main`. |
-| First run | The GPU code is compiled on the first run, and again after it is edited or the driver changes. That adds about 2 seconds once. |
+| First run | The GPU code is compiled on the first run, and again after it is edited or the driver changes. That adds about 2 seconds once. The first puzzle that needs repair also compiles that step, which adds about 12 seconds once. |
 | Memory | 2,000 pieces need about 1.6 GB of graphics memory, and about 2.1 GB if the widest beam search runs. If memory runs out during the beam search, the solver carries on without it. |
 | Outline noise | See the noise results below. Failures start at about 2.5 times the current joint gap. |
 | "Solved" is not proof | It means every piece found a legal place. On a noisy puzzle, two similar pieces could still be swapped. Loose joints are drawn in red. |
 | Real photos at random angles | Untested. The turns were added in software, so the side wall still shows on the same sides of each piece. Re-photographing about 10 pieces at random angles would test it. |
 | Large puzzles | Tested only on made-up puzzles, whose studs may be easier or harder to tell apart than real ones. |
-| Slow cases | A piece so damaged that it fits nowhere makes every step run, including repair, which is still on the CPU. A 1,200-piece puzzle with one such piece took 9 s and got the other 1,199 pieces placed. On very noisy puzzles that cannot be solved, repair can take half a minute. |
+| Slow cases | A piece that fits nowhere makes every step run. A 1,200-piece puzzle with one such piece took 6.8 s and got the other 1,199 pieces placed. On very noisy puzzles that cannot be solved, repair takes about 1 s for 108 pieces and 10 s for 500. |
 | Pixel distances | The settings assume pieces about 290 px across. Photos at another scale need resizing or new settings. |
 | Lint | Lint touching a piece becomes part of its outline. There is some on the stud of piece 054, which is why its joint with 042 is drawn in red. The joint is correct. |
 
@@ -362,6 +369,18 @@ These two are the same kind of puzzle, but growing gets stuck on them.
 Most of the gap to the first column is not due to the graphics card. The CPU version fills the grid along its long side, which was a poor choice. The middle column is a test copy with only that changed. Compared with it, the GPU version is 8 to 11 times faster. `main` still has the old direction.
 
 The CPU figures here are single runs, and the 168 s leaves out about 1 s of start-up.
+
+### Puzzles that need repair
+
+Repair used to run in plain Python, as it still does in the CPU version. It is now compiled and runs on all CPU cores. For this test the beam search was switched off, because it usually solves these puzzles first.
+
+| Puzzle | Before | Now |
+|---|---|---|
+| 10 made-up puzzles, 108 pieces, very rough outlines | 4 solved, 0.2 to 14.5 s each | 9 solved, 0.04 to 1.8 s each |
+| 1,200 pieces, one that fits nowhere | 5.7 s | 1.3 s |
+| Real pieces with the most noise (2.4 px), 3 runs | 23 to 26 s, 49 to 93% of joints right | 1.1 s, 53 to 98% of joints right |
+
+On 74 other puzzles that growing and filling could not finish, repair alone solved 70.
 
 ### What else is not due to the graphics card
 

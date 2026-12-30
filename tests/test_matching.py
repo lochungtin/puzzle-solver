@@ -5,7 +5,7 @@ from dataclasses import replace
 import cupy as cp
 import numpy as np
 import pytest
-from puzzles import make_puzzle
+from puzzles import make_puzzle, without
 
 from solver.match import MatchGraph
 from solver.settings import Settings
@@ -168,6 +168,9 @@ def plain_mutual_best(graph):
     def beside(edge, step):
         return edge // 4 * 4 + (edge + step) % 4
 
+    def rival(edge, partner):
+        return next((cost for cost, other in graph.options(edge) if other != partner), graph.poor)
+
     partner, found = {}, []
     for a in graph.studs.tolist():
         mine = graph.options(a)
@@ -182,7 +185,7 @@ def plain_mutual_best(graph):
                 c, d = partner.get(beside(a, step)), partner.get(beside(b, -step))
                 if c is not None and d is not None:
                     squares += partner.get(beside(c, step)) == beside(d, -step)
-            found.append((squares, a, b, graph.confidence(a, b)))
+            found.append((squares, a, b, min(rival(a, b), rival(b, a)) / max(graph.joint(a, b), 1e-9)))
     return sorted(found, key=lambda t: (-t[0], -t[3], t[1]))
 
 
@@ -191,9 +194,7 @@ def test_mutual_best_matches_a_plain_implementation(puzzle):
     graph, rng = MatchGraph(edges, Settings()), np.random.default_rng(4)
     for banned in (0, 1, 30):
         best = [(a, graph.options(a)[0][1]) for a in rng.choice(graph.studs, banned, replace=False).tolist()]
-        graph.blocked = set(best)
-        plain, found = plain_mutual_best(graph), graph.mutual_best()
-        assert [(s, a, b) for s, _, a, b in found] == [t[:3] for t in plain]
-        # a self-pairing piece has an infinite cost, and only then may the two differ
-        assert [t[1] for t in found] == pytest.approx([t[3] for t in plain], rel=1e-5)
-        graph.blocked = set()
+        squares, sure, stud, socket = (x.tolist() for x in graph.mutual_best(set(best)))
+        plain = plain_mutual_best(without(graph, best))
+        assert list(zip(squares, stud, socket)) == [t[:3] for t in plain]
+        assert sure == pytest.approx([t[3] for t in plain], rel=1e-5)

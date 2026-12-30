@@ -28,7 +28,6 @@ class MatchGraph:
         self.settings = settings
         self.run = kernels(settings)
         self.kind = edges.kind.tolist()
-        self.blocked = set()  # (stud, socket) pairs that repair has ruled out
         self.stats = {}
 
         by_length = np.argsort(edges.length, kind="stable")
@@ -138,7 +137,7 @@ class MatchGraph:
     def joint(self, a, b):
         """Cost of joining edges a and b; infinite if they cannot meet."""
         a, b = self.link(a, b)
-        if self.kind[a] != STUD or self.kind[b] != SOCKET or a // 4 == b // 4 or (a, b) in self.blocked:
+        if self.kind[a] != STUD or self.kind[b] != SOCKET or a // 4 == b // 4:
             return np.inf
         at = self.place(a, b)
         if at is None:
@@ -170,38 +169,28 @@ class MatchGraph:
             self.cost = self.table.get()
 
     def options(self, edge):
-        """[(cost, partner)] for an edge, best first, without blocked pairs."""
+        """[(cost, partner)] for an edge, best first."""
         row = self._lists.get(edge)
         if row is None:
             count = int((self.near[edge] >= 0).sum())
             row = list(zip(self.near_cost[edge, :count].tolist(), self.near[edge, :count].tolist()))
             self._lists[edge] = row
-        if not self.blocked:
-            return row
-        return [(c, o) for c, o in row if self.link(edge, o) not in self.blocked]
+        return row
 
-    def _rival(self, edge, partner):
-        for c, o in self.options(edge):
-            if o != partner:
-                return c
-        return self.poor
+    def mutual_best(self, banned=()):
+        """Pairs that are each other's best partner, most trustworthy first.
 
-    def confidence(self, a, b):
-        """How far this joint beats the next best choice, for the less sure edge."""
-        return min(self._rival(a, b), self._rival(b, a)) / max(self.joint(a, b), 1e-9)
-
-    def mutual_best(self):
-        """[(squares, confidence, stud, socket)] where each is the other's best.
-
-        Sorted from most to least trustworthy. `squares` counts the 2x2 blocks the
-        joint completes with three other mutual best matches. True joints nearly
-        always complete one; a false joint would need three more coincidences.
+        Returns arrays: squares, confidence, stud, socket. `squares` counts the 2x2 blocks
+        the joint completes with three other mutual best matches. True joints nearly always
+        complete one; a false joint would need three more coincidences. `confidence` is how
+        far the joint beats the next best choice, for the less sure of the two edges.
+        Banned (stud, socket) pairs count as if they had never been scored.
         """
         edge = np.arange(len(self.kind))
         best, cost = self.near[:, 0].copy(), self.near_cost[:, 0].copy()
         rival = np.where(self.near[:, 1] >= 0, self.near_cost[:, 1], self.poor)
-        for e in {e for pair in self.blocked for e in pair}:
-            row = self.options(e) + [(np.inf, -1)]
+        for e in {e for pair in banned for e in pair}:
+            row = [(c, o) for c, o in self.options(e) if self.link(e, o) not in banned] + [(np.inf, -1)]
             best[e], cost[e] = row[0][1], row[0][0]
             rival[e] = row[1][0] if len(row) > 2 else self.poor
         mutual = (best >= 0) & (best[best] == edge)
@@ -221,4 +210,4 @@ class MatchGraph:
                 squares += (c >= 0) & (d >= 0) & (partner[beside(c, step)] == beside(d, -step))
         sure = np.minimum(rival[stud], rival[socket]) / np.maximum(cost[stud], 1e-9)
         order = np.lexsort((stud, -sure, -squares))
-        return list(zip(*(x[order].tolist() for x in (squares, sure, stud, socket))))
+        return squares[order], sure[order], stud[order], socket[order]

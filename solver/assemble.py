@@ -7,7 +7,7 @@
 3. beam:   otherwise, or if that falls short, refill the grid row by row on the GPU,
            keeping the best partial grids at each step (dynamic programming)
 4. repair: if that also falls short, trace clashes back to the joint that best
-           explains them, ban it and redo 1 and 2
+           explains them, ban it and redo 1 and 2 (see repair.py)
 """
 
 from dataclasses import dataclass, field
@@ -18,10 +18,7 @@ import numpy as np
 from .board import STEP, Board, spin
 from .gpu import groups
 from .match import MatchGraph
-from .shapes import FLAT, STUD
-
-SMALL_LEFTOVER = 40  # with this few pieces left, try them all in every gap
-SUSPECTS = 8  # joints compared before each ban
+from .shapes import FLAT
 
 
 @dataclass
@@ -46,7 +43,7 @@ class Solution:
 def grow(board: Board):
     graph = board.graph
     joined = 0
-    for squares, sure, a, b in graph.mutual_best():
+    for squares, sure, a, b in zip(*(x.tolist() for x in graph.mutual_best())):
         # A shaky joint must be backed by a second one; otherwise fill decides later.
         firm = squares or sure >= graph.settings.min_confidence
         joined += board.try_join(a, b, lambda costs: firm or len(costs) >= 2)
@@ -145,7 +142,7 @@ class Filler:
         while len(self.base.cells) < board.count:
             left = board.count - len(self.base.cells)
             spare = None
-            if left <= SMALL_LEFTOVER:
+            if left <= self.graph.settings.small_leftover:
                 if not trying_all:
                     trying_all = True
                     self.cache.clear()
@@ -166,23 +163,14 @@ class Filler:
             blocked = [g for g in blocked if g is not self.base and len(g.cells) > 1]
             if not blocked:
                 break
-            board.dissolve(min(blocked, key=lambda g: len(g.cells)))
+            board.dissolve(min(blocked, key=lambda g: (len(g.cells), min(g.cells.values()))))
+            for cell, _, _ in self.refused:  # in all other gaps nothing fits at all
+                self.cache.pop(cell, None)
             self.refused.clear()
-            self.cache.clear()
         return self.placed
 
-    def stuck_pieces(self):
-        """Pieces around gaps that are hemmed in yet accept nothing."""
-        found = set()
-        for cell in self.gaps:
-            around = self.board.neighbours(self.base, *cell)
-            facing = [self.board.edge_facing(p, (d + 2) % 4) for d, p in around]
-            if len(around) >= 2 and all(self.graph.kind[e] != FLAT for e in facing):
-                found.update(p for _, p in around)
-        return found
 
-
-# ---------------------------------------------------------------------- repair
+# --------------------------------------------------------------------- attempt
 
 
 @dataclass
@@ -190,113 +178,30 @@ class Attempt:
     board: Board
     base: object
     grown: int
-    suspects: list
 
     @property
     def placed(self):
         return len(self.base.cells)
 
     @property
-    def complete(self):
-        return self.placed == self.board.count
-
-    @property
     def spots(self):
         return {p: self.board.spot[p] for p in self.base.cells.values()}
 
-    @property
-    def merit(self):
-        return self.placed, -len(self.board.conflicts)
-
-
-def ranked(graph, tally):
-    """Joints most worth doubting first."""
-    return sorted(tally, key=lambda j: (-tally[j], graph.confidence(*j), j))
-
 
 def attempt(graph, dims, most=None):
-    """Grow and fill once, with whatever joints are currently banned.
+    """Grow and fill once.
 
     With more than `most` pieces left over after growing, filling is not tried.
     """
     board = Board(graph, *dims)
     grow(board)
-    grown = len(board.largest().cells)
-    if most is not None and board.count - grown > most:
-        return Attempt(board, board.largest(), grown, [])
-    filler = Filler(board)
-    filler.run()
-    suspects = []
-    if len(filler.base.cells) < board.count:
-        tally = board.votes()
-        for p in filler.stuck_pieces():
-            for a, b in board.links[p].values():
-                tally[min(a, b), max(a, b)] += 1
-        suspects = ranked(graph, tally)
-    return Attempt(board, filler.base, grown, suspects)
-
-
-def as_link(graph, a, b):
-    return (a, b) if graph.kind[a] == STUD else (b, a)
-
-
-def untangle(graph, dims):
-    """Ban joints until as few mutual best matches as possible clash.
-
-    A clash means the accepted joints linking two pieces contradict another match,
-    so one of them is wrong. A false joint sits on the path of many clashes at once,
-    so banning it clears more of them than banning a true joint next to it.
-    """
-
-    def regrow(banned):
-        graph.blocked = banned
-        board = Board(graph, *dims)
-        grow(board)
-        return board
-
-    rounds = 0
-    kept = graph.blocked
-    board = regrow(kept)
-    while board.conflicts:
-        best = None
-        for suspect in ranked(graph, board.votes())[:SUSPECTS]:
-            rounds += 1
-            banned = kept | {as_link(graph, *suspect)}
-            now = regrow(banned)
-            if best is None or len(now.conflicts) < len(best[0].conflicts):
-                best = now, banned
-        if best is None or len(best[0].conflicts) >= len(board.conflicts):
-            break
-        board, kept = best
-    graph.blocked = kept
-    return rounds
-
-
-def repair(graph, first: Attempt, dims):
-    """Ban the joints that best explain what went wrong. Returns (attempt, rounds)."""
-    rounds = untangle(graph, dims)
-    best = attempt(graph, dims) if graph.blocked else first
-    if best.merit < first.merit:
-        best, graph.blocked = first, set()
-    kept, tried, fails = graph.blocked, set(), 0
-    tries = max(5, min(graph.settings.repair_tries, 4000 // best.board.count))
-    while not best.complete and fails < tries:
-        # First lift bans, in case a true joint was caught; then doubt more joints.
-        options = [kept - {link} for link in sorted(kept)]
-        options += [kept | {as_link(graph, *s)} for s in best.suspects]
-        banned = next((frozenset(o) for o in options if frozenset(o) not in tried), None)
-        if banned is None:
-            break
-        tried.add(banned)
-        rounds += 1
-        graph.blocked = set(banned)
-        now = attempt(graph, dims)
-        if now.merit > best.merit:
-            best, kept, fails = now, graph.blocked, 0
-        else:
-            fails += 1
-    graph.blocked = kept
-    return best, rounds
+    base = board.largest()
+    grown = len(base.cells)
+    if most is None or board.count - grown <= most:
+        filler = Filler(board)
+        filler.run()
+        base = filler.base
+    return Attempt(board, base, grown)
 
 
 # ------------------------------------------------------------------------ beam
@@ -460,10 +365,9 @@ def solve(graph: MatchGraph, size=None) -> Solution:
         rows, cols, missing = grid_size(count, int((kind == FLAT).sum()))
     dims = (rows, cols, missing)
 
-    graph.blocked = set()
-    first = attempt(graph, dims, SMALL_LEFTOVER)
+    first = attempt(graph, dims, graph.settings.small_leftover)
     log = {
-        "mutual_matches": len(graph.mutual_best()),
+        "mutual_matches": len(graph.mutual_best()[0]),
         "largest_cluster_after_growing": first.grown,
         "clashes": len(first.board.conflicts),
         "placed_after_filling": first.placed,
@@ -486,11 +390,12 @@ def solve(graph: MatchGraph, size=None) -> Solution:
         if len(found) > len(spots):
             spots, method = found, "beam"
     if len(spots) < count:
-        best, log["repair_rounds"] = repair(graph, attempt(graph, dims), dims)
-        log["banned_joints"] = len(graph.blocked)
-        log["placed_after_repair"] = best.placed
+        from .repair import repair  # takes half a second to load, and few puzzles need it
+
+        best, log["repair_rounds"] = repair(graph, rows, cols)
+        log["banned_joints"], log["placed_after_repair"] = len(best.banned), best.placed
         if best.placed > len(spots):
-            spots, method = best.spots, "repair" if graph.blocked else "grow + fill"
+            spots, method = best.spots, "repair" if best.banned else "grow + fill"
 
     spots = upright(spots, rows, cols)
     unplaced = [p for p in range(count) if p not in spots]

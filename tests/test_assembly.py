@@ -3,7 +3,7 @@ from dataclasses import replace
 import cupy as cp
 import numpy as np
 import pytest
-from puzzles import make_puzzle
+from puzzles import make_puzzle, plant
 from synthetic import share_correct
 
 from solver import assemble
@@ -20,22 +20,6 @@ def solve(shapes, settings=Settings()):
 
 def assert_solved(solution, cells):
     assert solution.complete and share_correct(solution.joints, cells) == 1
-
-
-def plant(graph, cells, count, seed):
-    """Give `count` false joints a near-perfect score."""
-    rng, planted = np.random.default_rng(seed), []
-    typical, poor = graph.typical, graph.poor
-    while len(planted) < count:
-        a, b = int(rng.choice(graph.studs)), int(rng.choice(graph.sockets))
-        (r, c), (r2, c2) = cells[a // 4], cells[b // 4]
-        if abs(r - r2) + abs(c - c2) > 1 and abs(graph.edges.length[a] - graph.edges.length[b]) < 10:
-            graph.table[graph.place(a, b)] = 0.05 + 0.01 * len(planted)
-            planted.append((a, b))
-    graph.cost = graph.table.get()
-    graph._store()
-    assert (graph.typical, graph.poor) == (typical, poor)
-    return planted
 
 
 @pytest.mark.parametrize(
@@ -70,7 +54,7 @@ def test_gap_filling_alone_can_solve_it():
     # no match is trusted by itself, so growing is left with single pieces
     graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False, min_confidence=1e9))
     found = assemble.attempt(graph, (9, 12, 0))
-    assert found.grown == 1 and found.complete
+    assert found.grown == 1 and found.placed == 108
     assert share_correct(found.board.joints(found.base), cells) == 1
 
 
@@ -87,19 +71,6 @@ def test_planted_false_joints_do_not_mislead(seed, noise, count):
     graph = MatchGraph(shapes.edges, Settings())
     plant(graph, cells, count, seed)
     assert_solved(assemble.solve(graph), cells)
-
-
-@pytest.mark.parametrize("seed", [4, 5, 6])
-def test_repair_alone_bans_only_false_joints(monkeypatch, seed):
-    shapes, cells = make_puzzle(9, 12, seed=seed, noise=0.4)
-    # switch off the square check and the beam, which would otherwise step in first
-    graph = MatchGraph(shapes.edges, replace(Settings(), use_squares=False))
-    planted = plant(graph, cells, 6, seed)
-    monkeypatch.setattr(assemble, "beam", lambda *a, **k: {})
-    solution = assemble.solve(graph)
-    assert solution.method == "repair"
-    assert_solved(solution, cells)
-    assert graph.blocked and graph.blocked <= set(planted)
 
 
 def test_running_out_of_gpu_memory_keeps_the_partial_result(monkeypatch):
