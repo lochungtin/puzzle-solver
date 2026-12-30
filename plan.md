@@ -4,7 +4,7 @@ Solve a 108-piece, all-white jigsaw from photos, using only the shape of the pie
 
 **Status:** built and working. It runs on an NVIDIA graphics card if there is a usable one, and otherwise on the CPU. Both place all 108 pieces correctly, with every rotation recovered: in 1.6 seconds on the graphics card, and in 2.2 seconds on the CPU. See [Results](#7-results) and [Speed](#8-speed).
 
-This version merges the branches `gpu` and `cpu-parallel`. The first CPU version, which took 4.2 seconds, is commit `0fe1253`.
+This version merges a GPU solver and a faster CPU solver. The first CPU version, which took 4.2 seconds, is commit `0fe1253`.
 
 ```
 uv run python -m solver     # solve src/, write the answer to out/
